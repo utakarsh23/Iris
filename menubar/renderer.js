@@ -134,7 +134,7 @@ async function searchEvents(query) {
     try {
         const res = await fetch(`${API_BASE}/search?q=${encodeURIComponent(query)}`);
         const data = await res.json();
-        renderEvents(data.events || []);
+        renderEvents(deduplicateEventsList(data.events || []));
         footerStatus.textContent = `Results for "${query}"`;
     } catch (err) {
         console.error('Search failed:', err);
@@ -184,6 +184,7 @@ async function fetchEvents() {
         // Filter out trashed events from display
         const trashedIds = new Set(trashedEvents.map(e => e._id));
         events = events.filter(e => !trashedIds.has(e._id));
+        events = deduplicateEventsList(events);
 
         renderEvents(events);
 
@@ -617,7 +618,7 @@ setInterval(async () => {
                 // If the user happens to have upcoming tab open, refresh it secretly
                 if (currentTab === 'upcoming' && !searchClear.classList.contains('hidden') === false) {
                     const trashedIds = new Set(trashedEvents.map(e => e._id));
-                    const filteredEvents = data.events.filter(e => !trashedIds.has(e._id));
+                    const filteredEvents = deduplicateEventsList(data.events.filter(e => !trashedIds.has(e._id)));
                     renderEvents(filteredEvents);
                 }
             }
@@ -661,6 +662,183 @@ async function fetchDailySummary() {
             }
         }
     } catch (err) { /* silently fail */ }
+}
+
+// ========== DEDUPLICATION UTILITIES ==========
+const STOP_WORDS_SET = new Set([
+    'a', 'an', 'the', 'and', 'or', 'for', 'to', 'of', 'in', 'on', 'at', 'by',
+    'with', 'from', 'your', 'our', 'all', 'is', 'be', 'this', 'that', 'via',
+    'course', 'session', 'round', 'event', 'new', 'online'
+]);
+
+function extractEmailAddress(raw) {
+    if (!raw) return '';
+    const match = raw.match(/<([^>]+)>/);
+    if (match && match[1]) return match[1].trim().toLowerCase();
+    return raw.trim().toLowerCase();
+}
+
+function extractEmailDomain(email) {
+    const clean = extractEmailAddress(email);
+    const atIndex = clean.lastIndexOf('@');
+    return atIndex !== -1 ? clean.substring(atIndex + 1) : clean;
+}
+
+function extractTitleCore(title) {
+    if (!title) return '';
+    const colonIndex = title.indexOf(':');
+    return (colonIndex !== -1 ? title.substring(colonIndex + 1) : title).trim();
+}
+
+function tokenize(text) {
+    if (!text) return [];
+    return Array.from(new Set(
+        text
+            .toLowerCase()
+            .replace(/[^\w\s]/g, ' ')
+            .split(/\s+/)
+            .filter(t => t.length > 0 && !STOP_WORDS_SET.has(t))
+    ));
+}
+
+function areEventTypesCompatible(typeA, typeB) {
+    const a = (typeA || '').toUpperCase();
+    const b = (typeB || '').toUpperCase();
+    if (a === b) return true;
+    const academicGroup = new Set(['ASSIGNMENT', 'SUBMISSION', 'EXAM']);
+    if (academicGroup.has(a) && academicGroup.has(b)) return true;
+    const eventGroup = new Set(['HACKATHON', 'EVENT', 'WORKSHOP', 'WEBINAR', 'MEETING']);
+    if (eventGroup.has(a) && eventGroup.has(b)) return true;
+    return false;
+}
+
+function getBigrams(str) {
+    const s = str.toLowerCase().trim();
+    const bigrams = new Set();
+    for (let i = 0; i < s.length - 1; i++) {
+        bigrams.add(s.substring(i, i + 2));
+    }
+    return bigrams;
+}
+
+function bigramSimilarity(a, b) {
+    if (!a || !b) return 0;
+    const aNorm = a.toLowerCase().trim();
+    const bNorm = b.toLowerCase().trim();
+    if (aNorm === bNorm) return 1;
+    const bigramsA = getBigrams(aNorm);
+    const bigramsB = getBigrams(bNorm);
+    if (bigramsA.size === 0 || bigramsB.size === 0) return 0;
+    let intersectionCount = 0;
+    for (const bg of bigramsA) {
+        if (bigramsB.has(bg)) intersectionCount++;
+    }
+    return (2 * intersectionCount) / (bigramsA.size + bigramsB.size);
+}
+
+function areEventsDuplicate(a, b) {
+    if (!areEventTypesCompatible(a.eventType, b.eventType)) return false;
+
+    const dateA = new Date(a.date);
+    const dateB = new Date(b.date);
+    const daysDiff = Math.abs((dateA.getTime() - dateB.getTime()) / (1000 * 60 * 60 * 24));
+    if (daysDiff > 14) return false;
+
+    const emailA = extractEmailAddress(a.senderEmail);
+    const emailB = extractEmailAddress(b.senderEmail);
+    const sameEmail = Boolean(emailA && emailB && emailA === emailB);
+    const sameDomain = Boolean(emailA && emailB && extractEmailDomain(emailA) === extractEmailDomain(emailB));
+
+    const coreA = extractTitleCore(a.title);
+    const coreB = extractTitleCore(b.title);
+    const tokensA = tokenize(coreA);
+    const tokensB = tokenize(coreB);
+
+    if (tokensA.length === 0 || tokensB.length === 0) return false;
+
+    const setA = new Set(tokensA);
+    const setB = new Set(tokensB);
+
+    let intersectionCount = 0;
+    for (const t of tokensA) {
+        if (setB.has(t)) intersectionCount++;
+    }
+
+    const minLen = Math.min(tokensA.length, tokensB.length);
+    const unionSize = new Set([...tokensA, ...tokensB]).size;
+    const jaccard = unionSize > 0 ? intersectionCount / unionSize : 0;
+    const isSubset = intersectionCount === minLen;
+
+    const dice = bigramSimilarity(coreA, coreB);
+
+    const descTokensA = new Set(tokenize(a.description || ''));
+    const descTokensB = new Set(tokenize(b.description || ''));
+
+    let crossMatchACoveredInB = true;
+    for (const t of tokensA) {
+        if (!setB.has(t) && !descTokensB.has(t)) {
+            crossMatchACoveredInB = false;
+            break;
+        }
+    }
+    let crossMatchBCoveredInA = true;
+    for (const t of tokensB) {
+        if (!setA.has(t) && !descTokensA.has(t)) {
+            crossMatchBCoveredInA = false;
+            break;
+        }
+    }
+    const fullCrossMatch = crossMatchACoveredInB && crossMatchBCoveredInA;
+
+    if (dice >= 0.85 && (sameDomain || daysDiff <= 7)) return true;
+    if (fullCrossMatch && intersectionCount >= 1 && (sameEmail || daysDiff === 0 || (sameDomain && daysDiff <= 3))) return true;
+    if (isSubset && minLen >= 2 && (sameEmail || daysDiff === 0 || (sameDomain && daysDiff <= 3))) return true;
+    if (isSubset && minLen === 1 && sameEmail && daysDiff === 0) return true;
+    if (jaccard >= 0.5 && (sameEmail || daysDiff === 0 || (sameDomain && daysDiff <= 3))) return true;
+    if (dice >= 0.65 && sameEmail && daysDiff <= 7) return true;
+
+    return false;
+}
+
+function mergeEventDetails(target, incoming) {
+    const targetCore = extractTitleCore(target.title);
+    const incomingCore = extractTitleCore(incoming.title);
+    if (incomingCore.length > targetCore.length) {
+        target.title = incoming.title;
+    }
+    if (incoming.description && incoming.description.length > (target.description || '').length) {
+        target.description = incoming.description;
+    }
+    if ((!target.time || target.time === '00:00') && incoming.time && incoming.time !== '00:00') {
+        target.time = incoming.time;
+    }
+    if (!target.emailUrl && incoming.emailUrl) {
+        target.emailUrl = incoming.emailUrl;
+    }
+}
+
+function deduplicateEventsList(events) {
+    if (!Array.isArray(events)) return [];
+    const result = [];
+    for (const event of events) {
+        let duplicateFound = false;
+        for (let i = 0; i < result.length; i++) {
+            if (areEventsDuplicate(result[i], event)) {
+                mergeEventDetails(result[i], event);
+                if (new Date(event.date) > new Date(result[i].date)) {
+                    result[i].date = event.date;
+                    result[i].time = event.time;
+                    result[i].eventStatus = 'rescheduled';
+                }
+                duplicateFound = true;
+                break;
+            }
+        }
+        if (!duplicateFound) {
+            result.push(event);
+        }
+    }
+    return result;
 }
 
 // ========== INIT ==========

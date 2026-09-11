@@ -3,7 +3,7 @@ import config from "./config";
 import { connectDB, disconnectDB } from "./db/db";
 import eventRouter from "./api/eventRouter";
 import { processEmails, triggerGoogleScript } from "./service/pipelineService";
-import { markMissedEvents } from "./service/eventService";
+import { markMissedEvents, cleanupDuplicateEvents } from "./service/eventService";
 import cron from "node-cron";
 import { logger } from "./utils/logger";
 
@@ -45,8 +45,9 @@ async function closeServer() {
 async function init() {
     try {
         await startServer();
-        // Run immediately on boot to catch missed events if server was offline
+        // Run immediately on boot to catch missed events and clean existing duplicates
         await markMissedEvents();
+        await cleanupDuplicateEvents();
         await startCron();
     } catch (error) {
         logger.error("Error starting server", error);
@@ -57,8 +58,9 @@ async function init() {
 async function startCron() {
     // Run every hour at the top of the hour (e.g. 1:00, 2:00, 3:00)
     cron.schedule("0 * * * *", async () => {
-        logger.info("Cron: Running hourly cleanup of missed events");
+        logger.info("Cron: Running hourly cleanup of missed and duplicate events");
         await markMissedEvents();
+        await cleanupDuplicateEvents();
     });
 
     // Run twice a day at 1:00 AM and 1:00 PM to fetch new emails using the existing google script trigger function
