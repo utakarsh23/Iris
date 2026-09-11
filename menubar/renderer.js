@@ -290,11 +290,17 @@ function renderEvents(events) {
 // ========== CREATE EVENT CARD ==========
 function createEventCard(event) {
     const card = document.createElement('div');
-    const priority = (event.priority || 'low');
+    const priority = (event.priority || 'low').toLowerCase();
     card.className = `event-card priority-${priority}`;
 
     const eventType = (event.eventType || 'OTHER').toLowerCase();
     const status = (event.eventStatus || 'pending').toLowerCase();
+
+    let cleanTitle = event.title || '';
+    const colonIdx = cleanTitle.indexOf(':');
+    if (colonIdx !== -1) {
+        cleanTitle = cleanTitle.substring(colonIdx + 1).trim();
+    }
 
     let timeStr = event.time || '00:00';
     if (timeStr !== '00:00') {
@@ -308,29 +314,41 @@ function createEventCard(event) {
     }
 
     card.innerHTML = `
-        <button class="open-url-btn" title="Open in Gmail" ${!event.emailUrl ? 'style="display:none;"' : ''}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line>
-            </svg>
-        </button>
-        <button class="complete-btn" title="Mark as Completed" ${status === 'completed' ? 'disabled' : ''}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="20 6 9 17 4 12"></polyline>
-            </svg>
-        </button>
-        <button class="trash-btn" title="Dismiss">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
-                <path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6h14z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-        </button>
-        <div class="priority-stripe ${priority}"></div>
-        <div class="event-content" style="${status === 'completed' ? 'opacity: 0.6; text-decoration: line-through;' : ''}">
-            <div class="event-title">${escapeHtml(event.title)}</div>
-            <div class="event-desc">${escapeHtml(event.description || '')}</div>
+        <div class="priority-indicator ${priority}"></div>
+        <div class="event-content" style="${status === 'completed' ? 'opacity: 0.55; text-decoration: line-through;' : ''}">
+            <div class="event-header-row">
+                <span class="event-title" title="${escapeHtml(cleanTitle)}">${escapeHtml(cleanTitle)}</span>
+                <div class="card-actions">
+                    <button class="open-url-btn" title="Open in Gmail" ${!event.emailUrl ? 'style="display:none;"' : ''}>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line>
+                        </svg>
+                    </button>
+                    <button class="complete-btn" title="Mark as Completed" ${status === 'completed' ? 'disabled' : ''}>
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="20 6 9 17 4 12"></polyline>
+                        </svg>
+                    </button>
+                    <button class="trash-btn" title="Dismiss">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+            ${event.description ? `<div class="event-desc">${escapeHtml(event.description)}</div>` : ''}
             <div class="event-meta">
-                <span class="event-time">${timeStr}</span>
+                <span class="event-time">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline>
+                    </svg>
+                    ${timeStr}
+                </span>
                 <span class="event-badge badge-${eventType}">${event.eventType}</span>
-                <span class="status-badge status-${status}">${status}</span>
+                <span class="status-badge status-${status}">
+                    <span class="status-dot"></span>
+                    ${status}
+                </span>
             </div>
         </div>
     `;
@@ -341,14 +359,14 @@ function createEventCard(event) {
         e.stopPropagation();
         trashEvent(event);
         card.style.opacity = '0';
-        card.style.transform = 'translateX(30px)';
-        card.style.transition = 'all 0.2s ease';
+        card.style.transform = 'translateX(24px) scale(0.96)';
+        card.style.transition = 'all 0.22s cubic-bezier(0.16, 1, 0.3, 1)';
         setTimeout(() => {
             card.remove();
             if (eventsList.querySelectorAll('.event-card').length === 0) {
                 showEmpty('🎉', 'All cleared', 'No events left');
             }
-        }, 200);
+        }, 220);
     });
 
     // Open URL
@@ -377,12 +395,12 @@ function createEventCard(event) {
                 if (res.ok) {
                     // Update UI locally instead of full refresh for smooth experience
                     const content = card.querySelector('.event-content');
-                    content.style.opacity = '0.6';
+                    content.style.opacity = '0.55';
                     content.style.textDecoration = 'line-through';
 
                     const statusBadge = card.querySelector('.status-badge');
                     statusBadge.className = 'status-badge status-completed';
-                    statusBadge.textContent = 'completed';
+                    statusBadge.innerHTML = '<span class="status-dot"></span> completed';
 
                     completeBtn.disabled = true;
                 }
@@ -400,12 +418,18 @@ function createEventCard(event) {
 // ========== CREATE TRASH CARD (with restore button) ==========
 function createTrashCard(event) {
     const card = document.createElement('div');
-    const priority = (event.priority || 'low');
+    const priority = (event.priority || 'low').toLowerCase();
     card.className = `event-card priority-${priority}`;
-    card.style.opacity = '0.6';
+    card.style.opacity = '0.65';
 
     const eventType = (event.eventType || 'OTHER').toLowerCase();
     const status = (event.eventStatus || 'pending').toLowerCase();
+
+    let cleanTitle = event.title || '';
+    const colonIdx = cleanTitle.indexOf(':');
+    if (colonIdx !== -1) {
+        cleanTitle = cleanTitle.substring(colonIdx + 1).trim();
+    }
 
     let timeStr = event.time || '00:00';
     if (timeStr !== '00:00') {
@@ -419,20 +443,32 @@ function createTrashCard(event) {
     }
 
     card.innerHTML = `
-        <button class="restore-btn" title="Restore">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
-                <path d="M3 12a9 9 0 1118 0 9 9 0 01-18 0z" stroke="currentColor" stroke-width="2"/>
-                <path d="M9 12l2 2 4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-        </button>
-        <div class="priority-stripe ${priority}"></div>
+        <div class="priority-indicator ${priority}"></div>
         <div class="event-content">
-            <div class="event-title">${escapeHtml(event.title)}</div>
-            <div class="event-desc">${escapeHtml(event.description || '')}</div>
+            <div class="event-header-row">
+                <span class="event-title" title="${escapeHtml(cleanTitle)}">${escapeHtml(cleanTitle)}</span>
+                <div class="card-actions" style="opacity: 1;">
+                    <button class="restore-btn" title="Restore event">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                            <path d="M3 3v5h5"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+            ${event.description ? `<div class="event-desc">${escapeHtml(event.description)}</div>` : ''}
             <div class="event-meta">
-                <span class="event-time">${timeStr}</span>
+                <span class="event-time">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline>
+                    </svg>
+                    ${timeStr}
+                </span>
                 <span class="event-badge badge-${eventType}">${event.eventType}</span>
-                <span class="status-badge status-${status}">${status}</span>
+                <span class="status-badge status-${status}">
+                    <span class="status-dot"></span>
+                    ${status}
+                </span>
             </div>
         </div>
     `;
@@ -443,15 +479,15 @@ function createTrashCard(event) {
         e.stopPropagation();
         restoreEvent(event);
         card.style.opacity = '0';
-        card.style.transform = 'translateX(-30px)';
-        card.style.transition = 'all 0.2s ease';
+        card.style.transform = 'translateX(-24px) scale(0.96)';
+        card.style.transition = 'all 0.22s cubic-bezier(0.16, 1, 0.3, 1)';
         setTimeout(() => {
             card.remove();
             if (trashedEvents.length === 0) {
                 showEmpty('🗑️', 'Trash is empty', 'Dismissed events will appear here');
             }
             footerStatus.textContent = `${trashedEvents.length} items in trash`;
-        }, 200);
+        }, 220);
     });
 
     return card;
@@ -512,7 +548,9 @@ function showEmpty(icon, title, sub) {
     eventsList.classList.add('hidden');
     emptyState.classList.remove('hidden');
     emptyState.innerHTML = `
-        <span class="empty-icon">${icon}</span>
+        <div class="empty-icon-wrap">
+            <span class="empty-icon">${icon}</span>
+        </div>
         <p>${title}</p>
         <span class="empty-sub">${sub}</span>
     `;

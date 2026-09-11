@@ -4,55 +4,90 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Iris</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
     <div class="app">
+        <!-- Ambient background glows -->
+        <div class="ambient-glow glow-1"></div>
+        <div class="ambient-glow glow-2"></div>
+
         <!-- Header -->
         <div class="header">
             <div class="header-left">
-                <span class="header-icon"></span>
-                <h1>Iris</h1>
+                <div class="brand-logo">
+                    <span class="logo-pulse"></span>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+                        <circle cx="12" cy="12" r="9" stroke="url(#irisGrad)" stroke-width="2.2"/>
+                        <circle cx="12" cy="12" r="3.5" fill="url(#irisGrad)"/>
+                        <defs>
+                            <linearGradient id="irisGrad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                                <stop stop-color="#60A5FA"/>
+                                <stop offset="0.5" stop-color="#818CF8"/>
+                                <stop offset="1" stop-color="#C084FC"/>
+                            </linearGradient>
+                        </defs>
+                    </svg>
+                </div>
+                <div class="brand-title-wrap">
+                    <h1>Iris</h1>
+                </div>
             </div>
             <div class="header-actions">
-                <button class="primary-btn" id="fetchMailsBtn" title="Fetch New Mails">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-                        <path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                <button class="primary-btn" id="fetchMailsBtn" title="Sync & Extract Mails">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
+                        <path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
                     </svg>
-                    Fetch
+                    <span>Sync</span>
                 </button>
                 <button class="refresh-btn" id="refreshBtn" title="Refresh list">
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                        <path d="M13.65 2.35A8 8 0 1 0 16 8h-2a6 6 0 1 1-1.76-4.24L10 6h6V0l-2.35 2.35z" fill="currentColor" transform="scale(0.85) translate(1,1)"/>
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/>
                     </svg>
                 </button>
             </div>
         </div>
 
         <!-- Search Bar -->
-        <div class="search-bar">
-            <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none">
-                <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/>
-                <path d="M16 16L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-            </svg>
-            <input type="text" id="searchInput" placeholder="Search events..." autocomplete="off" spellcheck="false">
-            <button class="search-clear hidden" id="searchClear">✕</button>
+        <div class="search-container">
+            <div class="search-bar">
+                <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none">
+                    <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/>
+                    <path d="M16.5 16.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                <input type="text" id="searchInput" placeholder="Search events, courses, keywords..." autocomplete="off" spellcheck="false">
+                <button class="search-clear hidden" id="searchClear">✕</button>
+            </div>
         </div>
 
         <!-- Tab Bar -->
-        <div class="tab-bar">
-            <button class="tab active" data-tab="upcoming">Upcoming</button>
-            <button class="tab" data-tab="past">Past</button>
-            <button class="tab" data-tab="all">All</button>
-            <button class="tab tab-trash" data-tab="trash" id="trashTab">
-                🗑️ <span class="trash-count hidden" id="trashCount">0</span>
-            </button>
+        <div class="tab-bar-wrapper">
+            <div class="tab-bar">
+                <button class="tab active" data-tab="upcoming">Upcoming</button>
+                <button class="tab" data-tab="past">Past</button>
+                <button class="tab" data-tab="all">All</button>
+                <button class="tab tab-trash" data-tab="trash" id="trashTab" title="Trash">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="3 6 5 6 21 6"></polyline>
+                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                    </svg>
+                    <span class="trash-count hidden" id="trashCount">0</span>
+                </button>
+            </div>
         </div>
 
         <!-- AI Daily Summary -->
         <div class="ai-summary hidden" id="aiSummary">
-            <span class="ai-icon">✨</span>
-            <span class="ai-text" id="aiSummaryText"></span>
+            <div class="ai-summary-card">
+                <div class="ai-chip">
+                    <span class="ai-sparkle">✨</span>
+                    <span>AI BRIEF</span>
+                </div>
+                <p class="ai-text" id="aiSummaryText"></p>
+            </div>
         </div>
 
         <!-- Loading State -->
@@ -63,7 +98,9 @@
 
         <!-- Empty State -->
         <div class="empty-state hidden" id="emptyState">
-            <span class="empty-icon">🎉</span>
+            <div class="empty-icon-wrap">
+                <span class="empty-icon">🎉</span>
+            </div>
             <p>No events found</p>
             <span class="empty-sub">You're all clear!</span>
         </div>
@@ -73,6 +110,7 @@
 
         <!-- Footer -->
         <div class="footer">
+            <div class="footer-dot"></div>
             <span class="footer-status" id="footerStatus">Last updated: —</span>
         </div>
     </div>
