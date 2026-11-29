@@ -57,7 +57,11 @@ export async function synthesizeSpeech(text: string): Promise<Buffer> {
     if (!res.ok) {
         const detail = await res.text();
         logger.error(`ElevenLabs TTS failed (${res.status}): ${detail.slice(0, 300)}`);
-        throw new Error(`Speech failed (${res.status})`);
+        const err: any = new Error(res.status === 402
+            ? "This ElevenLabs voice needs a paid plan (free plans can only use voices you created)"
+            : `Speech failed (${res.status})`);
+        err.status = res.status;
+        throw err;
     }
     return Buffer.from(await res.arrayBuffer());
 }

@@ -31,12 +31,12 @@
         const R = size * 0.30 * (0.9 + lv * 0.22);
         const ripple = 0.02 + lv * 0.10;          // how wavy the ribbons get
         const spread = 0.75 + lv * 0.9;            // how fat the ribbons get
-        const flow = t * (0.6 + lv * 2.2);         // waves travel faster when loud
+        const flow = t;                            // caller controls speed (see renderer)
 
         ctx.clearRect(0, 0, size, size);
         ctx.save();
         ctx.translate(c, c);
-        ctx.rotate(t * 0.12);
+        ctx.rotate(t * 0.06);
         ctx.globalCompositeOperation = 'lighter';
         ctx.lineJoin = 'round';
 

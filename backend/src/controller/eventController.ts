@@ -228,7 +228,9 @@ async function speak(req: Request, res: Response) {
         return res.status(200).send(audio);
     } catch (error: any) {
         logger.error("Error synthesizing speech", error);
-        return res.status(500).json({ message: error?.message || "Couldn't generate speech" });
+        // 402 = voice/plan not allowed; the app falls back to the Mac's own voice
+        const status = error?.status === 402 ? 402 : 500;
+        return res.status(status).json({ message: error?.message || "Couldn't generate speech", fallback: status === 402 });
     }
 }
 

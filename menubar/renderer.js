@@ -1031,10 +1031,11 @@ const voiceCaption = $('voiceCaption');
 const voiceHint = $('voiceHint');
 const speakToggle = $('speakToggle');
 
-const MAX_RECORDING_MS = 30000;
-const SILENCE_MS = 1400;       // pause this long after speaking → send
-const SPEECH_LEVEL = 0.12;     // level that counts as "talking"
-const MIN_SPEECH_MS = 300;     // ignore coughs / clicks
+const MAX_RECORDING_MS = 20000;
+const SILENCE_MS = 1300;       // pause this long after speaking → send
+const NO_SPEECH_MS = 7000;     // nothing said at all → stop listening
+const CALIBRATE_MS = 400;      // learn the room's background level first
+const MIN_SPEECH_MS = 350;     // ignore coughs / clicks
 
 const voice = {
     active: false,
@@ -1050,7 +1051,10 @@ const voice = {
     cancelled: false,
     heardMs: 0,
     quietSince: 0,
-    maxTimer: null
+    startedAt: 0,
+    noise: 0.02,              // learned background level (raw RMS scale)
+    maxTimer: null,
+    fakeSpeech: 0             // >0 while the Mac's own voice is talking (no audio tap available)
 };
 
 let speakAlways = localStorage.getItem('irisSpeakAlways') === '1';
@@ -1133,8 +1137,7 @@ function readLevel() {
         const v = (buf[i] - 128) / 128;
         sum += v * v;
     }
-    // RMS of speech is small; stretch it into a lively 0..1
-    return Math.min(1, Math.sqrt(sum / buf.length) * 5);
+    return Math.sqrt(sum / buf.length); // raw RMS, ~0.005 (quiet room) .. ~0.3 (loud voice)
 }
 
 function startRingLoop() {
@@ -1142,19 +1145,24 @@ function startRingLoop() {
     const tick = (now) => {
         const dt = Math.min(0.05, (now - last) / 1000);
         last = now;
-        const live = voice.phase === 'listening' || voice.phase === 'speaking';
-        let target = live ? readLevel() : 0;
-        if (voice.phase === 'transcribing' || voice.phase === 'thinking') {
-            target = 0.18 + 0.1 * Math.sin(now / 260); // calm breathing while waiting
+        let target = 0;
+        if (voice.phase === 'listening') {
+            const raw = readLevel();
+            trackSilence(raw, dt, now);
+            // only what's above the room's background moves the ring
+            target = Math.min(1, Math.max(0, raw - voice.noise * 1.6) * 6);
+        } else if (voice.phase === 'speaking') {
+            target = voice.analyser ? Math.min(1, readLevel() * 4) : voice.fakeSpeech;
+            voice.fakeSpeech *= 0.92; // word pulses from the Mac voice decay smoothly
+        } else if (voice.phase === 'transcribing' || voice.phase === 'thinking') {
+            target = 0.12 + 0.06 * Math.sin(now / 420); // calm breathing while waiting
         }
-        // fast attack, slower release, so it swells with words and eases off between them
-        const k = target > voice.level ? 18 : 6;
+        // gentle attack, slower release: swells with words, eases off between them
+        const k = target > voice.level ? 5 : 2.2;
         voice.level += (target - voice.level) * Math.min(1, dt * k);
 
-        if (voice.phase === 'listening') trackSilence(target, dt, now);
-
         // ribbons flow on their own clock; loudness makes them swell, ripple and speed up
-        voice.angle += dt * (0.6 + voice.level * 1.6);
+        voice.angle += dt * (0.35 + voice.level * 0.55);
         IrisRing.draw(ringCtx, RING_SIZE, voice.angle, voice.level);
 
         voice.frame = requestAnimationFrame(tick);
@@ -1196,6 +1204,8 @@ async function startListening() {
     voice.cancelled = false;
     voice.heardMs = 0;
     voice.quietSince = 0;
+    voice.startedAt = performance.now();
+    voice.noise = 0.02;
     voice.recorder = new MediaRecorder(voice.stream, { mimeType });
     voice.recorder.ondataavailable = (e) => { if (e.data.size) voice.chunks.push(e.data); };
     voice.recorder.onstop = () => {
@@ -1207,13 +1217,30 @@ async function startListening() {
     setPhase('listening', '');
 }
 
-function trackSilence(level, dt, now) {
-    if (level > SPEECH_LEVEL) {
+function trackSilence(raw, dt, now) {
+    const elapsed = now - voice.startedAt;
+    if (elapsed < CALIBRATE_MS) {
+        // first moments: learn how loud the room is when you're not talking
+        voice.noise = Math.max(voice.noise * 0.8 + raw * 0.2, 0.004);
+        return;
+    }
+    const speakAt = Math.max(0.025, voice.noise * 2.6);
+    const quietAt = Math.max(0.018, voice.noise * 1.7);
+
+    if (raw > speakAt) {
         voice.heardMs += dt * 1000;
         voice.quietSince = 0;
-    } else if (voice.heardMs >= MIN_SPEECH_MS) {
-        if (!voice.quietSince) voice.quietSince = now;
-        else if (now - voice.quietSince > SILENCE_MS) finishListening();
+    } else {
+        // slowly follow the background (fan, AC, traffic) while not talking
+        if (raw < quietAt) voice.noise += (raw - voice.noise) * Math.min(1, dt * 0.8);
+        if (voice.heardMs >= MIN_SPEECH_MS) {
+            if (raw < quietAt) {
+                if (!voice.quietSince) voice.quietSince = now;
+                else if (now - voice.quietSince > SILENCE_MS) finishListening();
+            }
+        } else if (elapsed > NO_SPEECH_MS) {
+            cancelListening(true); // never heard you talk: stop instead of listening forever
+        }
     }
 }
 
@@ -1285,7 +1312,31 @@ speakToggle.addEventListener('click', () => {
     if (!speakAlways) stopSpeaking();
 });
 
+/** Free fallback: the Mac's built-in voice. No audio tap, so word boundaries pulse the ring. */
+function speakWithMac(text, msgEl) {
+    if (!('speechSynthesis' in window)) { if (voice.active) setPhase('idle'); return; }
+    const u = new SpeechSynthesisUtterance(text);
+    const voices = speechSynthesis.getVoices();
+    u.voice = voices.find(v => /Samantha|Ava|Allison|Serena|Karen/.test(v.name) && v.lang.startsWith('en'))
+        || voices.find(v => v.lang === 'en-US') || null;
+    u.rate = 1.0;
+    u.onstart = () => {
+        speakingMsg = msgEl;
+        msgEl && msgEl.classList.add('speaking');
+        voice.analyser = null;
+        if (voice.active) setPhase('speaking');
+    };
+    u.onboundary = () => { voice.fakeSpeech = 0.45 + Math.random() * 0.35; };
+    u.onend = u.onerror = () => {
+        if (speakingMsg) { speakingMsg.classList.remove('speaking'); speakingMsg = null; }
+        if (voice.active && voice.phase === 'speaking') setPhase('idle');
+    };
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+}
+
 function stopSpeaking() {
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
     if (currentAudio) {
         currentAudio.pause();
         URL.revokeObjectURL(currentAudio.src);
@@ -1306,6 +1357,7 @@ async function speakReply(text, msgEl) {
         });
         if (!res.ok) {
             const data = await res.json().catch(() => ({}));
+            if (data.fallback || res.status === 402 || /\b402\b/.test(data.message || '')) return speakWithMac(text, msgEl);
             throw new Error(data.message || `Speech failed (${res.status})`);
         }
         const url = URL.createObjectURL(await res.blob());
