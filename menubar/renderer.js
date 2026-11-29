@@ -945,9 +945,17 @@ function receipt(result) {
         ).join('');
         return `<div class="receipt"><div class="receipt-head"><span>On your calendar</span><span>${events.length}</span></div><div class="receipt-list">${rows}</div></div>`;
     }
+    // several entries removed / completed at once: one compact list
+    if (['cancel', 'complete'].includes(action) && events && events.length > 1) {
+        const head = action === 'cancel' ? `Removed ${events.length}` : `Marked ${events.length} done`;
+        const rows = events.slice(0, 8).map(e =>
+            `<div><b>${escapeHtml(isTimed(e) ? timeRange(e).split(' – ')[0] : 'All day')}</b><span>${escapeHtml(cleanTitleOf(e))}</span></div>`
+        ).join('');
+        return `<div class="receipt"><div class="receipt-head"><span>${ICONS.tick}${head}</span><span>${action === 'cancel' ? 'in Trash' : ''}</span></div><div class="receipt-list">${rows}</div></div>`;
+    }
     if (!event || !['create', 'cancel', 'complete', 'reschedule'].includes(action)) return '';
 
-    const head = { create: 'Added to calendar', cancel: 'Removed', complete: 'Marked done', reschedule: 'Moved' }[action];
+    const head = { create: 'Added to calendar', cancel: 'Removed · in Trash', complete: 'Marked done', reschedule: 'Moved' }[action];
     const d = new Date(eventDay(event) + 'T00:00:00');
     const when = `${d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })} · ${timeRange(event)}`;
     const warn = conflicts && conflicts.length
@@ -1031,8 +1039,20 @@ async function sendChat(fromVoice = false) {
             });
         }
 
+        if (data.action === 'cancel') {
+            // deleted by voice/chat: keep them in Trash so they can be restored this session
+            (data.events || [data.event]).filter(Boolean).forEach(e => {
+                if (!trashedEvents.some(t => t._id === e._id)) trashedEvents.push(e);
+            });
+            updateTrashCount();
+        }
         if (['create', 'cancel', 'complete', 'reschedule'].includes(data.action)) {
             refreshCurrent();
+        }
+        if (data.action === 'sync') {
+            // same as the Sync button: give Apps Script a moment to deliver, then refresh
+            fetchMailsBtn.classList.add('loading');
+            setTimeout(() => { refreshCurrent(); fetchMailsBtn.classList.remove('loading'); }, 6000);
         }
     } catch (err) {
         console.error('Chat failed:', err);

@@ -1,6 +1,7 @@
 import { Event, IEvent } from "../model/eventsSchema";
 import { generateEventHash } from "./hashingService";
 import { generateWithFallback } from "./aiService";
+import { triggerGoogleScript } from "./pipelineService";
 import { logger } from "../utils/logger";
 
 // ─── Types ─────────────────────────────────────────────────────────────
@@ -18,10 +19,10 @@ export interface ChatRequest {
 }
 
 export interface ChatResult {
-    action: "create" | "cancel" | "complete" | "reschedule" | "list" | "clarify";
+    action: "create" | "cancel" | "complete" | "reschedule" | "list" | "sync" | "clarify";
     reply: string;
     event?: any;
-    events?: any[];
+    events?: any[];       // list results, or every entry a cancel/complete touched
     conflicts?: { id: string; title: string; time: string }[];
 }
 
@@ -122,10 +123,11 @@ ${calendarContext}
 ${history ? `Recent conversation (for follow-ups like "make it 5 hours" or "move that to Friday"):\n${history}\n` : ""}
 Actions:
 - "create": add a new entry. Blocking time ("block my calendar", "I'm busy", "hold 2 hours for gym") → eventType "BLOCK". Meetings, exams, interviews etc. use the matching type.
-- "cancel": remove an existing entry. Set targetId.
-- "complete": mark an existing entry done. Set targetId.
+- "cancel": delete / remove / cancel / clear / trash existing entries (they disappear from the calendar). Set targetIds (one or many, e.g. "clear tomorrow evening" → every matching entry).
+- "complete": mark existing entries done. Set targetIds (one or many).
 - "reschedule": change date/time/duration of an existing entry. Set targetId and only the fields that change in "changes".
 - "list": the user asks what's on their calendar. Answer in "reply" from the calendar above; set listFrom/listTo.
+- "sync": the user asks to sync, refresh, fetch or check new emails / mail. Reply that you're pulling in new emails.
 - "clarify": the request is missing something you truly cannot assume (e.g. no time at all for a meeting), or matches several entries. Ask ONE short question in "reply".
 
 Rules:
@@ -133,22 +135,23 @@ Rules:
 - "from 4PM to 10PM" → time "16:00", duration 360.
 - name: 1–4 words naming the activity, Title Case, no dates, no filler ("Office", "Gym", "Design Review").
 - priority: "medium" unless the user signals urgency (then "high") or it is clearly optional (then "low").
-- targetId MUST be an id copied exactly from the calendar above. Never invent ids.
+- targetIds / targetId MUST be ids copied exactly from the calendar above. Never invent ids.
 - reply: this is read aloud by a voice assistant, so write it the way a warm, friendly assistant would SAY it — chatty but not gushing.
   - 1 to 3 short sentences, about 15–45 words. Natural spoken flow with connectors like "first", "then", "after that", "and in the evening".
   - Say times the way people speak ("four in the afternoon", "from four to ten tonight", "first thing in the morning"), never "16:00".
   - Never read out type prefixes or labels ("Event:", "Workshop:"), priorities, or IDs. Just the plain names.
   - For "list": walk through the day in order like a friend giving a quick rundown. If there are more than 4 items, mention the main ones and sum up the rest ("plus a couple of webinars"). Point out anything important or back-to-back.
-  - For create/cancel/complete/reschedule: confirm what you did in a relaxed way, and add one small natural touch when it fits (e.g. "That gives you a quiet morning first." or "You've got the evening free after that.").
+  - For create/cancel/complete/reschedule/sync: confirm what you did in a relaxed way, and add one small natural touch when it fits (e.g. "That gives you a quiet morning first." or "You've got the evening free after that.").
   - Written as if already done. No emoji, no lists, no markdown, no exclamation-mark spam (one at most).
   - Example list reply: "Tomorrow's looking pretty full! You're at the office from four to ten, and squeezed in at five there's the FCA presentation, so keep that one in mind. Then in the evening it's your me-time with Anshu Mor's stand-up show."
   - Example create reply: "Done, I've blocked tomorrow from four to ten for the office. Your morning's still free if you want to catch up on anything."
 
 Return ONLY JSON in this shape (omit keys that do not apply):
 {
-  "action": "create" | "cancel" | "complete" | "reschedule" | "list" | "clarify",
+  "action": "create" | "cancel" | "complete" | "reschedule" | "list" | "sync" | "clarify",
   "reply": string,
   "event": { "name": string, "description": string, "eventType": string, "date": "YYYY-MM-DD", "time": "HH:MM", "duration": number, "priority": string },
+  "targetIds": [string],
   "targetId": string,
   "changes": { "date": "YYYY-MM-DD", "time": "HH:MM", "duration": number },
   "listFrom": "YYYY-MM-DD",
@@ -210,30 +213,47 @@ User: ${req.message}
         }
 
         case "cancel":
-        case "complete":
+        case "complete": {
+            const ids: string[] = (Array.isArray(parsed.targetIds) ? parsed.targetIds : [parsed.targetId])
+                .map(String).filter((id: string) => knownIds.has(id));
+            if (ids.length === 0) {
+                return { action: "clarify", reply: "Which entry do you mean? I couldn't match it on your calendar." };
+            }
+            const targets = await Event.find({ _id: { $in: ids } });
+            for (const target of targets) {
+                if (action === "complete") target.eventStatus = "completed";
+                else target.isActive = false; // removed everywhere, incl. the calendar feed (restorable)
+                await target.save();
+            }
+            logger.info(`Chat: ${action} ${targets.length} entr${targets.length === 1 ? "y" : "ies"}`);
+            return { action, reply, event: targets[0], events: targets };
+        }
+
         case "reschedule": {
             if (!knownIds.has(String(parsed.targetId))) {
                 return { action: "clarify", reply: "Which entry do you mean? I couldn't match it on your calendar." };
             }
             const target = await Event.findById(parsed.targetId) as IEvent;
-            if (action === "complete") {
-                target.eventStatus = "completed";
-            } else if (action === "cancel") {
-                // Chat blocks vanish entirely; email events keep their history as "cancelled"
-                if (target.source === "chat") target.isActive = false;
-                else target.eventStatus = "cancelled";
-            } else {
-                const c = parsed.changes || {};
-                if (DATE_RE.test(c.date)) target.date = new Date(c.date);
-                if (TIME_RE.test(c.time)) target.time = c.time;
-                if (c.duration) target.duration = clampDuration(c.duration, target.duration || 60);
-                if (target.source !== "chat") target.eventStatus = "rescheduled";
-            }
+            const c = parsed.changes || {};
+            if (DATE_RE.test(c.date)) target.date = new Date(c.date);
+            if (TIME_RE.test(c.time)) target.time = c.time;
+            if (c.duration) target.duration = clampDuration(c.duration, target.duration || 60);
+            if (target.source !== "chat") target.eventStatus = "rescheduled";
             await target.save();
-            const conflicts = action === "reschedule" && target.time !== "00:00"
+            const conflicts = target.time !== "00:00"
                 ? await findConflicts(isoDay(target.date), target.time, target.duration || 60, String(target._id))
                 : undefined;
             return { action, reply, event: target, conflicts };
+        }
+
+        case "sync": {
+            try {
+                await triggerGoogleScript();
+                return { action, reply };
+            } catch (error) {
+                logger.error("Chat: sync trigger failed", error);
+                return { action: "clarify", reply: "I couldn't reach Gmail just now. Try the Sync button in a moment." };
+            }
         }
 
         case "list": {
