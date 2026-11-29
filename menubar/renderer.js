@@ -766,9 +766,9 @@ function renderDay(events) {
     // Visible hour range: 8 AM–10 PM, stretched to fit events
     let firstHour = 8, lastHour = 22;
     timed.forEach(e => {
-        const s = toMinutes(e.time);
-        firstHour = Math.min(firstHour, Math.floor(s / 60));
-        lastHour = Math.max(lastHour, Math.min(24, Math.ceil((s + (e.duration || 60)) / 60)));
+        const s = toMinutes(e.time) - (e.travelBefore || 0);
+        firstHour = Math.max(0, Math.min(firstHour, Math.floor(s / 60)));
+        lastHour = Math.max(lastHour, Math.min(24, Math.ceil((toMinutes(e.time) + (e.duration || 60) + (e.travelAfter || 0)) / 60)));
     });
 
     const HOUR = 44;
@@ -806,6 +806,21 @@ function renderDay(events) {
             ${dur >= 40 ? `<div class="cb-time">${escapeHtml(timeRange(e))}${isBlock ? ' · Block' : ''}</div>` : ''}`;
         if (e.emailUrl) block.addEventListener('click', () => shell.openExternal(e.emailUrl));
         grid.appendChild(block);
+
+        // Travel strips before / after, in the same column
+        const strip = (from, mins, label) => {
+            const t = document.createElement('div');
+            t.className = 'cal-travel';
+            t.style.top = `${((Math.max(from, firstHour * 60) - firstHour * 60) / 60) * HOUR + 1}px`;
+            t.style.height = `${Math.max(14, (mins / 60) * HOUR - 2)}px`;
+            t.style.left = block.style.left;
+            t.style.width = block.style.width;
+            t.textContent = mins >= 20 ? `${formatDuration(mins)} travel ${label}` : '';
+            t.title = `${formatDuration(mins)} travel ${label} ${cleanTitleOf(e)}`;
+            grid.appendChild(t);
+        };
+        if (e.travelBefore) strip(s - e.travelBefore, e.travelBefore, 'to');
+        if (e.travelAfter) strip(s + dur, e.travelAfter, 'after');
     });
 
     // Now line + scroll position

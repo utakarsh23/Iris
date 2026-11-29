@@ -498,6 +498,13 @@ button { font-family: inherit; }
 .cal-block.has-link { cursor: pointer; }
 .cal-block.is-block { background: repeating-linear-gradient(135deg, #18181b 0 6px, #141416 6px 12px); border-color: #2e2e31; border-left-color: var(--text); }
 .cal-block.is-done { opacity: 0.45; }
+.cal-travel {
+    position: absolute; box-sizing: border-box; padding: 2px 8px;
+    border: 1px dashed #3a3a3e; border-radius: 8px;
+    background: repeating-linear-gradient(135deg, rgba(255,255,255,0.03) 0 4px, transparent 4px 8px);
+    color: #8a8a90; font-size: 11px; line-height: 14px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: auto;
+}
 .cal-block.is-done .cb-title { text-decoration: line-through; }
 .cb-title { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cb-time { font-size: 10.5px; color: var(--text-3); margin-top: 1px; white-space: nowrap; }
