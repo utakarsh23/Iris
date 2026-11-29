@@ -52,22 +52,20 @@
                 </div>
             </div>
 
-            <!-- Next up -->
+            <!-- Next up (compact) -->
             <section class="hero hidden" id="hero">
-                <div class="hero-top">
-                    <span class="hero-kicker"><span class="live-dot"></span>Next up</span>
-                    <span class="hero-when" id="heroWhen"></span>
-                </div>
-                <div class="hero-count">
+                <div class="hero-row">
+                    <span class="hero-kicker"><span class="live-dot"></span><span id="heroWhen"></span></span>
                     <span class="hero-countdown" id="heroCountdown"></span>
-                    <span class="hero-count-sub" id="heroCountSub">until start</span>
                 </div>
-                <div class="hero-title" id="heroTitle"></div>
-                <div class="hero-meta" id="heroMeta"></div>
+                <div class="hero-row">
+                    <span class="hero-title" id="heroTitle"></span>
+                    <span id="heroMeta"></span>
+                </div>
                 <div class="hero-progress"><span id="heroProgress"></span></div>
-                <div class="hero-brief hidden" id="aiSummary">
+                <button class="hero-brief hidden" id="aiSummary" title="Click to expand">
                     <p id="aiSummaryText"></p>
-                </div>
+                </button>
             </section>
 
             <!-- Tabs -->

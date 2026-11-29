@@ -37,7 +37,6 @@ const heroTitle = $('heroTitle');
 const heroMeta = $('heroMeta');
 const heroWhen = $('heroWhen');
 const heroCountdown = $('heroCountdown');
-const heroCountSub = $('heroCountSub');
 const heroProgress = $('heroProgress');
 
 const modeList = $('modeList');
@@ -405,8 +404,9 @@ function updateHero(events) {
     const { e } = nextEvent;
     const priority = (e.priority || 'low').toLowerCase();
     heroTitle.textContent = cleanTitleOf(e);
-    heroWhen.textContent = `${dayWord(new Date(eventDay(e) + 'T00:00:00'))}, ${timeRange(e)}`;
-    heroMeta.innerHTML = `${escapeHtml(titleCase(e.eventType || 'Other'))}<span class="sep"></span>${escapeHtml(PRIORITY_LABEL[priority] || 'Low')} priority`;
+    heroTitle.title = cleanTitleOf(e);
+    heroWhen.textContent = `Next · ${dayWord(new Date(eventDay(e) + 'T00:00:00'))}, ${timeRange(e)}`;
+    heroMeta.innerHTML = `<span class="tag prio-${priority}">${escapeHtml(PRIORITY_LABEL[priority] || 'Low')}</span>`;
     hero.classList.remove('hidden');
     tickHero();
 }
@@ -419,18 +419,18 @@ function tickHero() {
 
     if (now >= start) {
         hero.classList.add('is-now');
-        heroCountdown.textContent = untilText(end - now);
-        heroCountSub.textContent = 'left';
+        heroCountdown.textContent = `Now · ${untilText(end - now)} left`;
         heroProgress.style.width = `${Math.min(100, ((now - start) / (end - start)) * 100)}%`;
     } else {
         hero.classList.remove('is-now');
-        heroCountdown.textContent = untilText(start - now);
-        heroCountSub.textContent = 'until start';
+        heroCountdown.textContent = `in ${untilText(start - now)}`;
         // Bar fills across the 12 hours leading up to the event
         heroProgress.style.width = `${Math.max(3, 100 - ((start - now) / (12 * 3600000)) * 100)}%`;
     }
 }
 setInterval(tickHero, 30000);
+
+aiSummary.addEventListener('click', () => aiSummary.classList.toggle('expanded'));
 
 // ========== EVENT CARDS ==========
 function cardShell(event) {
@@ -649,11 +649,21 @@ async function loadCalendar() {
     refreshBtn.classList.add('spinning');
 
     try {
-        const res = await fetch(`${API_BASE}/range?from=${ymd(start)}&to=${ymd(end)}`);
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.message);
+        const from = ymd(start), to = ymd(end);
+        let events;
+        const res = await fetch(`${API_BASE}/range?from=${from}&to=${to}`);
+        if (res.ok) {
+            events = (await res.json()).events || [];
+        } else {
+            // Older backend without /range: use upcoming + last 7 days and filter to this week
+            const all = await fetch(`${API_BASE}/all`);
+            if (!all.ok) throw new Error('Backend unreachable');
+            const data = (await all.json()).events || {};
+            events = deduplicateEventsList([...(data.upcoming || []), ...(data.past || [])])
+                .filter(e => eventDay(e) >= from && eventDay(e) <= to);
+        }
         const trashedIds = new Set(trashedEvents.map(e => e._id));
-        calWeekEvents = (data.events || []).filter(e => !trashedIds.has(e._id) && e.eventStatus !== 'cancelled');
+        calWeekEvents = events.filter(e => !trashedIds.has(e._id) && e.eventStatus !== 'cancelled');
         markUpdated();
     } catch (err) {
         console.error('Calendar fetch failed:', err);
