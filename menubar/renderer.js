@@ -946,8 +946,8 @@ function receipt(result) {
         return `<div class="receipt"><div class="receipt-head"><span>On your calendar</span><span>${events.length}</span></div><div class="receipt-list">${rows}</div></div>`;
     }
     // several entries removed / completed at once: one compact list
-    if (['cancel', 'complete'].includes(action) && events && events.length > 1) {
-        const head = action === 'cancel' ? `Removed ${events.length}` : `Marked ${events.length} done`;
+    if (['cancel', 'complete', 'reschedule'].includes(action) && events && events.length > 1) {
+        const head = action === 'cancel' ? `Removed ${events.length}` : action === 'reschedule' ? `Moved ${events.length}` : `Marked ${events.length} done`;
         const rows = events.slice(0, 8).map(e =>
             `<div><b>${escapeHtml(isTimed(e) ? timeRange(e).split(' – ')[0] : 'All day')}</b><span>${escapeHtml(cleanTitleOf(e))}</span></div>`
         ).join('');

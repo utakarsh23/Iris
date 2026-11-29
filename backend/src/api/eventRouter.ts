@@ -1,5 +1,5 @@
 import express, { Router } from "express";
-import { getBrief, undeleteEvent, speak, transcribe, getEventsInRange, chat, changeEvent, removeEvent, getUpcomingEvents, getEventsByDate, getPastEvents, getAllEvents, loadNewEvents, loadNewEventsWebhook, search, getDailySummary } from "../controller/eventController";
+import { getWrapUp, capture, getBrief, undeleteEvent, speak, transcribe, getEventsInRange, chat, changeEvent, removeEvent, getUpcomingEvents, getEventsByDate, getPastEvents, getAllEvents, loadNewEvents, loadNewEventsWebhook, search, getDailySummary } from "../controller/eventController";
 import { getCalendarFeed } from "../controller/calendarController";
 
 
@@ -17,6 +17,9 @@ router.get("/load", loadNewEvents);
 router.get("/search", search);
 router.get("/summary", getDailySummary);
 router.get("/brief", getBrief);
+router.get("/wrapup", getWrapUp);
+// anything that isn't JSON (images, PDFs, text files from the iOS share sheet) arrives as raw bytes
+router.post("/capture", express.raw({ type: (req) => !String(req.headers["content-type"] || "").includes("json"), limit: "20mb" }), capture);
 router.post("/webhook", loadNewEventsWebhook);
 router.post("/chat", chat);
 router.post("/speak", speak);

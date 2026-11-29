@@ -135,7 +135,7 @@ Actions:
 - "create": add a new entry. Blocking time ("block my calendar", "I'm busy", "hold 2 hours for gym") → eventType "BLOCK". Meetings, exams, interviews etc. use the matching type.
 - "cancel": delete / remove / cancel / clear / trash existing entries (they disappear from the calendar). Set targetIds (one or many, e.g. "clear tomorrow evening" → every matching entry).
 - "complete": mark existing entries done. Set targetIds (one or many).
-- "reschedule": change date/time/duration of an existing entry. Set targetId and only the fields that change in "changes".
+- "reschedule": change date/time/duration of existing entries. Set targetIds (one or many, e.g. "move everything I missed today to tomorrow" → every pending/missed entry of today whose time has passed) and only the fields that change in "changes". Several entries usually only change "date".
 - "list": the user asks what's on their calendar. Answer in "reply" from the calendar above; set listFrom/listTo.
 - "sync": ONLY when the user explicitly asks to sync / fetch / check / refresh their email or inbox right now. Reply briefly that you're checking (the app reports what turned up afterwards).
 - Questions like "anything new?", "what got added?", "what came in today?" are "list": answer from the "added" column (entries added recently), don't sync again.
@@ -242,20 +242,26 @@ User: ${req.message}
         }
 
         case "reschedule": {
-            if (!knownIds.has(String(parsed.targetId))) {
+            const ids: string[] = (Array.isArray(parsed.targetIds) ? parsed.targetIds : [parsed.targetId])
+                .map(String).filter((id: string) => knownIds.has(id));
+            if (ids.length === 0) {
                 return { action: "clarify", reply: "Which entry do you mean? I couldn't match it on your calendar." };
             }
-            const target = await Event.findById(parsed.targetId) as IEvent;
             const c = parsed.changes || {};
-            if (DATE_RE.test(c.date)) target.date = new Date(c.date);
-            if (TIME_RE.test(c.time)) target.time = c.time;
-            if (c.duration) target.duration = clampDuration(c.duration, target.duration || 60);
-            if (target.source !== "chat") target.eventStatus = "rescheduled";
-            await target.save();
-            const conflicts = target.time !== "00:00"
-                ? await findConflicts(isoDay(target.date), target.time, target.duration || 60, String(target._id))
+            const targets = await Event.find({ _id: { $in: ids } });
+            for (const target of targets) {
+                if (DATE_RE.test(c.date)) target.date = new Date(c.date);
+                if (TIME_RE.test(c.time)) target.time = c.time;
+                if (c.duration) target.duration = clampDuration(c.duration, target.duration || 60);
+                // moving a missed item revives it
+                target.eventStatus = (target.source === "chat" ? "pending" : "rescheduled") as IEvent["eventStatus"];
+                await target.save();
+            }
+            const first = targets[0];
+            const conflicts = targets.length === 1 && first.time !== "00:00"
+                ? await findConflicts(isoDay(first.date), first.time, first.duration || 60, String(first._id))
                 : undefined;
-            return { action, reply, event: target, conflicts };
+            return { action, reply, event: first, events: targets, conflicts };
         }
 
         case "sync": {
