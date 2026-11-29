@@ -1422,6 +1422,26 @@ async function speakReply(text, msgEl) {
     }
 }
 
+// ========== CHAT BAR RING ==========
+// A tiny live Iris ring: drifts calmly, livens up while you type and while Iris is working.
+(function composerRing() {
+    const SIZE = 26;
+    const ctx = IrisRing.setup($('composerRing'), SIZE);
+    let t = 0, level = 0.04, last = performance.now();
+    const tick = (now) => {
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        const busy = composer.classList.contains('busy');
+        const focused = document.activeElement === chatInput;
+        const target = busy ? 0.35 + 0.15 * Math.sin(now / 300) : focused ? 0.18 : 0.04;
+        level += (target - level) * Math.min(1, dt * 3);
+        t += dt * (0.45 + level * 1.2);
+        IrisRing.draw(ctx, SIZE, t, level);
+        requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+})();
+
 // ========== NOTIFICATIONS ==========
 // Reset notification cache on every app restart
 localStorage.removeItem('notifiedMap');

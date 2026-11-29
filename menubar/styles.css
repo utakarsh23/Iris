@@ -638,9 +638,7 @@ button { font-family: inherit; }
 }
 .composer:focus-within { border-color: var(--lime); }
 .composer.busy { border-color: #4a4a4d; }
-.composer-ring { flex-shrink: 0; width: 20px; height: 20px; opacity: 0.85; transition: transform 0.3s var(--ease); }
-.composer:focus-within .composer-ring { transform: scale(1.1); opacity: 1; }
-.composer.busy .composer-ring { animation: spin 1.6s linear infinite; }
+.composer-ring { flex-shrink: 0; width: 26px; height: 26px; margin: 0 -3px; }
 
 #chatInput {
     flex: 1;

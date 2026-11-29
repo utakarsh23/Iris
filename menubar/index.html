@@ -165,7 +165,7 @@
         <!-- Composer dock -->
         <footer class="dock">
             <form class="composer" id="composer" autocomplete="off">
-                <img class="composer-ring" src="assets/source.png" alt="" aria-hidden="true">
+                <canvas class="composer-ring" id="composerRing" aria-hidden="true"></canvas>
                 <input id="chatInput" type="text" placeholder="Ask Iris to schedule, move or clear…" spellcheck="false" maxlength="500" aria-label="Ask Iris">
                 <kbd class="kbd" id="kbdHint">⌘K</kbd>
                 <button type="button" class="mic-btn" id="micBtn" title="Speak a command" aria-label="Speak a command">
