@@ -1,0 +1,43 @@
+name: Deploy backend
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/deploy-backend.yml"
+  workflow_dispatch: # allows a manual "Run workflow" button in the Actions tab
+
+# Never run two deploys at the same time; a newer push waits for the current one
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set up SSH key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          echo "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+
+      - name: Pull, build, restart on server
+        run: |
+          ssh -i ~/.ssh/deploy_key "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" 'bash -se' <<'EOF'
+          set -euo pipefail
+          cd ~/deployments/Iris
+          git pull --ff-only
+          cd backend
+          npm ci
+          npm run build
+          pm2 restart iris --update-env
+          pm2 save
+          sleep 5
+          curl -fsS http://localhost:9001/health
+          echo
+          echo "Deploy OK"
+          EOF

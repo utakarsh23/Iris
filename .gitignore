@@ -35,3 +35,8 @@ menubar/MyIcon.iconset/
 .Trashes
 ehthumbs.db
 Thumbs.db
+
+iris-key-to-azure-server.pem
+# Private server access notes (local only)
+SERVER_ACCESS.md
+*.pem
