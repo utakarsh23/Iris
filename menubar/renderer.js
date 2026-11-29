@@ -1316,8 +1316,12 @@ speakToggle.addEventListener('click', () => {
 function speakWithMac(text, msgEl) {
     if (!('speechSynthesis' in window)) { if (voice.active) setPhase('idle'); return; }
     const u = new SpeechSynthesisUtterance(text);
-    const voices = speechSynthesis.getVoices();
-    u.voice = voices.find(v => /Samantha|Ava|Allison|Serena|Karen/.test(v.name) && v.lang.startsWith('en'))
+    // Prefer the high-quality voices macOS can download for free (System Settings › Accessibility ›
+    // Spoken Content › System voice › Manage Voices), then decent built-ins
+    const voices = speechSynthesis.getVoices().filter(v => v.lang.startsWith('en'));
+    const pick = (re) => voices.find(v => re.test(v.name));
+    u.voice = pick(/\(Premium\)/) || pick(/\(Enhanced\)/)
+        || pick(/^(Ava|Zoe|Samantha|Allison|Serena|Karen)\b/)
         || voices.find(v => v.lang === 'en-US') || null;
     u.rate = 1.0;
     u.onstart = () => {
