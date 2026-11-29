@@ -1,5 +1,5 @@
 import express, { Router } from "express";
-import { undeleteEvent, speak, transcribe, getEventsInRange, chat, changeEvent, removeEvent, getUpcomingEvents, getEventsByDate, getPastEvents, getAllEvents, loadNewEvents, loadNewEventsWebhook, search, getDailySummary } from "../controller/eventController";
+import { getBrief, undeleteEvent, speak, transcribe, getEventsInRange, chat, changeEvent, removeEvent, getUpcomingEvents, getEventsByDate, getPastEvents, getAllEvents, loadNewEvents, loadNewEventsWebhook, search, getDailySummary } from "../controller/eventController";
 import { getCalendarFeed } from "../controller/calendarController";
 
 
@@ -16,6 +16,7 @@ router.get("/range", getEventsInRange);
 router.get("/load", loadNewEvents);
 router.get("/search", search);
 router.get("/summary", getDailySummary);
+router.get("/brief", getBrief);
 router.post("/webhook", loadNewEventsWebhook);
 router.post("/chat", chat);
 router.post("/speak", speak);

@@ -29,3 +29,11 @@ export function addDays(d: Date, days: number): Date {
     out.setUTCDate(out.getUTCDate() + days);
     return out;
 }
+
+/** Minutes since midnight right now in `tz` */
+export function nowMinutes(tz: string): number {
+    const parts = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date());
+    const h = Number(parts.find(p => p.type === "hour")?.value) % 24;
+    const m = Number(parts.find(p => p.type === "minute")?.value);
+    return h * 60 + m;
+}

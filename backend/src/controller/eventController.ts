@@ -8,7 +8,7 @@ import { transcribeAudio, synthesizeSpeech } from "../service/voiceService";
 import { DailySummary } from "../model/dailySummary";
 import { logger } from "../utils/logger";
 import config from "../config";
-import { todayKey, todayStart } from "../utils/time";
+import { todayKey, todayStart, nowMinutes } from "../utils/time";
 
 
 async function changeEvent(req: Request, res: Response) {
@@ -186,6 +186,54 @@ async function chat(req: Request, res: Response) {
     }
 }
 
+/** "4:00 PM" from "16:00" */
+function spokenTime(hhmm: string): string {
+    const [h, m] = hhmm.split(":").map(Number);
+    return `${h % 12 || 12}${m ? ":" + String(m).padStart(2, "0") : ""} ${h >= 12 ? "PM" : "AM"}`;
+}
+
+/**
+ * Ready-to-speak briefing for Siri Shortcuts / automations: the day's summary plus what's next.
+ * GET /event/brief → { text }
+ */
+async function getBrief(req: Request, res: Response) {
+    try {
+        const tz: string = res.locals.tz;
+        const key = todayKey(tz);
+        const nowMin = nowMinutes(tz);
+        const events = (await getAllUpcomingEvents(tz) || []) as IEvent[];
+        const open = events.filter(e => !["completed", "cancelled", "missed"].includes(e.eventStatus));
+        const today = open.filter(e => new Date(e.date).toISOString().slice(0, 10) === key);
+
+        const toMin = (t: string) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+        const next = open
+            .filter(e => e.time && e.time !== "00:00")
+            .filter(e => new Date(e.date).toISOString().slice(0, 10) > key || toMin(e.time) >= nowMin)
+            .sort((a, b) => (new Date(a.date).getTime() - new Date(b.date).getTime()) || a.time.localeCompare(b.time))[0];
+
+        const hour = Math.floor(nowMin / 60);
+        const greeting = hour < 12 ? "Good morning." : hour < 17 ? "Good afternoon." : "Good evening.";
+        const clean = (t: string) => t.replace(/^[^:]{1,20}:/, "").trim();
+
+        let text = greeting;
+        if (today.length === 0) {
+            text += " Nothing left on your plate today.";
+        } else {
+            const fingerprintless = await dailyMailSummary(today, todayStart(tz),
+                today.map(e => `${e._id}:${e.eventStatus}:${e.time}`).sort().join("|"));
+            text += " " + fingerprintless;
+        }
+        if (next) {
+            const isToday = new Date(next.date).toISOString().slice(0, 10) === key;
+            text += ` Next up: ${clean(next.title)}, ${isToday ? "today" : "on " + new Date(next.date).toLocaleDateString("en-IN", { weekday: "long", timeZone: "UTC" })} at ${spokenTime(next.time)}.`;
+        }
+        return res.status(200).json({ text });
+    } catch (error) {
+        logger.error("Error building brief", error);
+        return res.status(500).json({ text: "Sorry, I couldn't get your schedule right now." });
+    }
+}
+
 async function undeleteEvent(req: Request, res: Response) {
     try {
         const { eventId } = req.params as { eventId: string };
@@ -248,4 +296,4 @@ async function speak(req: Request, res: Response) {
     }
 }
 
-export { undeleteEvent, speak, transcribe, getEventsInRange, chat, changeEvent, removeEvent, getUpcomingEvents, getEventsByDate, getPastEvents, getAllEvents, loadNewEvents, loadNewEventsWebhook, search, getDailySummary };
+export { getBrief, undeleteEvent, speak, transcribe, getEventsInRange, chat, changeEvent, removeEvent, getUpcomingEvents, getEventsByDate, getPastEvents, getAllEvents, loadNewEvents, loadNewEventsWebhook, search, getDailySummary };
