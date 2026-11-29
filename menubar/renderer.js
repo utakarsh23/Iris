@@ -490,6 +490,13 @@ function descriptionOf(event) {
     return event.description || '';
 }
 
+function travelTags(event) {
+    const tags = [];
+    if (event.travelBefore) tags.push(`<span class="tag">${formatDuration(event.travelBefore)} travel before</span>`);
+    if (event.travelAfter) tags.push(`<span class="tag">${formatDuration(event.travelAfter)} travel after</span>`);
+    return tags.join('');
+}
+
 function metaRow(event) {
     const status = (event.eventStatus || 'pending').toLowerCase();
     // Only surface status when it's not the default
@@ -497,7 +504,7 @@ function metaRow(event) {
         ? `<span class="tag status-${status}"><span class="status-dot"></span>${status}</span>`
         : '';
     const typeTag = `<span class="tag">${escapeHtml(titleCase(event.eventType || 'Other'))}</span>`;
-    return `<div class="event-meta">${typeTag}${statusTag}</div>`;
+    return `<div class="event-meta">${typeTag}${statusTag}${travelTags(event)}</div>`;
 }
 
 function prioTag(event) {
@@ -972,6 +979,7 @@ function receipt(result) {
                 <span class="k">Title</span><span class="v strong">${escapeHtml(cleanTitleOf(event))}</span>
                 <span class="k">When</span><span class="v">${escapeHtml(when)}</span>
                 ${event.duration ? `<span class="k">Length</span><span class="v">${escapeHtml(formatDuration(event.duration))}</span>` : ''}
+                ${event.travelBefore || event.travelAfter ? `<span class="k">Travel</span><span class="v">${escapeHtml([event.travelBefore ? formatDuration(event.travelBefore) + ' before' : '', event.travelAfter ? formatDuration(event.travelAfter) + ' after' : ''].filter(Boolean).join(', '))}</span>` : ''}
             </div>
             ${warn}
             ${actions}

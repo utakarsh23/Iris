@@ -5,7 +5,7 @@ import { generateEventHash } from "../service/hashingService";
 interface IEvent extends Document {
     title: string; //title of the event(AI WEBINAR/DSA ASSIGNMENT SUBMISSION)
     description: string;
-    eventType: "ASSIGNMENT" | "EVENT" | "INTERVIEW" | "EXAM" | "MEETING" | "WEBINAR" | "WORKSHOP" | "SUBMISSION" | "FORM" | "HACKATHON" | "BLOCK" | "OTHER";
+    eventType: "ASSIGNMENT" | "EVENT" | "INTERVIEW" | "EXAM" | "MEETING" | "WEBINAR" | "WORKSHOP" | "SUBMISSION" | "FORM" | "HACKATHON" | "BLOCK" | "TRAVEL" | "OTHER";
     date: Date; //to be happening date
     time: string; //to be happening time
     eventStatus: "pending" | "missed" | "cancelled" | "completed" | "rescheduled";
@@ -16,6 +16,8 @@ interface IEvent extends Document {
     emailUrl?: string; // Permalink back to the source Gmail thread
     duration?: number; // Length in minutes (calendar blocks); ICS falls back to 60
     source?: "email" | "chat"; // "chat" = created by the user via the Iris chat box
+    travelBefore?: number; // minutes of travel before the start (Apple Calendar "Travel Time")
+    travelAfter?: number;  // minutes of travel after the end (shown as a separate travel entry)
 }
 
 //we are using this schema to store events, senderEmail & title are used to identify the event in case of any update is recieved(eg : if event is scheduled for later we can match both and verify if the event is same and update it instead of creating a new one)
@@ -32,7 +34,7 @@ const eventSchema = new mongoose.Schema<IEvent>({
     eventType: {
         type: String,
         required: true,
-        enum: ['ASSIGNMENT', 'EVENT', 'INTERVIEW', 'EXAM', 'MEETING', 'WEBINAR', 'WORKSHOP', 'SUBMISSION', 'FORM', 'HACKATHON', 'BLOCK', 'OTHER']
+        enum: ['ASSIGNMENT', 'EVENT', 'INTERVIEW', 'EXAM', 'MEETING', 'WEBINAR', 'WORKSHOP', 'SUBMISSION', 'FORM', 'HACKATHON', 'BLOCK', 'TRAVEL', 'OTHER']
     },
     date: {
         type: Date,
@@ -79,7 +81,9 @@ const eventSchema = new mongoose.Schema<IEvent>({
         type: String,
         enum: ['email', 'chat'],
         default: 'email'
-    }
+    },
+    travelBefore: { type: Number, required: false, min: 0 },
+    travelAfter: { type: Number, required: false, min: 0 }
 }, { timestamps: true })
 
 

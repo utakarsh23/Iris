@@ -99,6 +99,10 @@ export const getCalendarFeed = async (req: Request, res: Response) => {
             if (event.emailUrl) {
                 appendLine(`URL:${event.emailUrl}`);
             }
+            // Apple Calendar "Travel Time": shaded strip before the event
+            if (event.travelBefore && event.travelBefore > 0) {
+                appendLine(`X-APPLE-TRAVEL-DURATION;VALUE=DURATION:PT${Math.round(event.travelBefore)}M`);
+            }
             // 60 minute warning alert
             appendLine("BEGIN:VALARM");
             appendLine("ACTION:DISPLAY");
@@ -113,6 +117,19 @@ export const getCalendarFeed = async (req: Request, res: Response) => {
             appendLine("END:VALARM");
 
             appendLine("END:VEVENT");
+
+            // Apple has no "after" travel, so post-travel is its own entry right after the event ends
+            if (event.travelAfter && event.travelAfter > 0 && event.time && event.time !== "00:00") {
+                const ends = getIcsStartAndEnd(event.date, event.time, (event.duration || 60) + event.travelAfter);
+                const cleanTitle = event.title.replace(/^[^:]{1,20}:/, "").trim();
+                appendLine("BEGIN:VEVENT");
+                appendLine(`UID:${event.eventHash}-after@iris.app`);
+                appendLine(`DTSTAMP:${nowStamp}`);
+                appendLine(`DTSTART;TZID=Asia/Kolkata:${end}`);
+                appendLine(`DTEND;TZID=Asia/Kolkata:${ends.end}`);
+                appendLine(`SUMMARY:${escapeIcsText(`🚗 Travel after ${cleanTitle}`)}`);
+                appendLine("END:VEVENT");
+            }
         }
 
         // Add today's Daily AI Briefing as an all-day event with an 8 AM alert

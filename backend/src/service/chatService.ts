@@ -28,7 +28,7 @@ export interface ChatResult {
 
 const CHAT_SENDER = "Iris Chat <you@iris.local>";
 
-const EVENT_TYPES = ['ASSIGNMENT', 'EVENT', 'INTERVIEW', 'EXAM', 'MEETING', 'WEBINAR', 'WORKSHOP', 'SUBMISSION', 'FORM', 'HACKATHON', 'BLOCK', 'OTHER'];
+const EVENT_TYPES = ['ASSIGNMENT', 'EVENT', 'INTERVIEW', 'EXAM', 'MEETING', 'WEBINAR', 'WORKSHOP', 'SUBMISSION', 'FORM', 'HACKATHON', 'BLOCK', 'TRAVEL', 'OTHER'];
 const PRIORITIES = ['ultra-high', 'high', 'medium', 'low'];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -116,7 +116,8 @@ export async function handleChatMessage(req: ChatRequest): Promise<ChatResult> {
     const span = (e: IEvent) => {
         if (!e.time || e.time === "00:00") return "all-day";
         const start = toMinutes(e.time), dur = e.duration || 60;
-        return `${e.time}–${hhmm(start + dur)} (${dur}min)`;
+        const travel = [e.travelBefore ? `+${e.travelBefore}min travel before` : "", e.travelAfter ? `+${e.travelAfter}min travel after` : ""].filter(Boolean).join(", ");
+        return `${e.time}–${hhmm(start + dur)} (${dur}min)${travel ? ` [${travel}]` : ""}`;
     };
     const calendarContext = known.length === 0
         ? "(calendar is empty)"
@@ -152,6 +153,7 @@ Actions:
 Think before answering (use the "reasoning" field, it is never shown to the user):
 - Find the exact entries involved and read their start, END and notes. An entry's end is start + duration: a flight "05:30–07:25" departs 05:30 and LANDS 07:25. "When does X end/land/finish" → the end time; "when does it start/leave" → the start.
 - Relative times are anchored to other entries: "right after my flight lands" → start at that flight's end time; "before the meeting" → end at the meeting's start; "an hour after class" → class end + 60.
+- Travel to or from an existing entry is NOT a new entry: set "travelBefore" / "travelAfter" (minutes) on that entry with "reschedule" (e.g. "2 hours to get to the airport before my flight" → flight changes.travelBefore 120; "45 min to get home after landing" → flight changes.travelAfter 45). Use 0 to remove it. Only create a standalone "TRAVEL" entry when there is no event to attach it to.
 - If the user gives a new length ("make it 45 minutes") and an anchor, set BOTH time and duration. "7:25 to 8:10" → time "07:25", duration 45.
 - Do the minute arithmetic explicitly, then double-check the result against the calendar before writing the reply. The reply must state the same times you put in the JSON.
 
@@ -179,7 +181,7 @@ Return ONLY JSON in this shape (omit keys that do not apply):
   "event": { "name": string, "description": string, "eventType": string, "date": "YYYY-MM-DD", "time": "HH:MM", "duration": number, "priority": string },
   "targetIds": [string],
   "targetId": string,
-  "changes": { "date": "YYYY-MM-DD", "time": "HH:MM", "duration": number },
+  "changes": { "date": "YYYY-MM-DD", "time": "HH:MM", "duration": number, "travelBefore": number, "travelAfter": number },
   "listFrom": "YYYY-MM-DD",
   "listTo": "YYYY-MM-DD"
 }
@@ -267,6 +269,11 @@ User: ${req.message}
                 if (DATE_RE.test(c.date)) target.date = new Date(c.date);
                 if (TIME_RE.test(c.time)) target.time = c.time;
                 if (c.duration) target.duration = clampDuration(c.duration, target.duration || 60);
+                for (const k of ["travelBefore", "travelAfter"] as const) {
+                    if (c[k] === undefined || c[k] === null) continue;
+                    const n = Math.round(Number(c[k]));
+                    if (Number.isFinite(n) && n >= 0) target[k] = Math.min(n, 12 * 60);
+                }
                 // moving a missed item revives it
                 target.eventStatus = (target.source === "chat" ? "pending" : "rescheduled") as IEvent["eventStatus"];
                 await target.save();
