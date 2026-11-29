@@ -128,7 +128,7 @@ async function speakWithGemini(text: string): Promise<Buffer> {
                     headers: { "Content-Type": "application/json" },
                     signal: AbortSignal.timeout(15000),
                     body: JSON.stringify({
-                        contents: [{ parts: [{ text: `Say in a warm, friendly voice: ${text}` }] }],
+                        contents: [{ parts: [{ text }] }], // plain text only: style instructions get read aloud
                         generationConfig: {
                             responseModalities: ["AUDIO"],
                             speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: config.geminiTtsVoice } } }
