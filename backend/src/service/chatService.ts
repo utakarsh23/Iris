@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import { Event, IEvent } from "../model/eventsSchema";
 import { generateEventHash } from "./hashingService";
 import { generateWithFallback } from "./aiService";
@@ -24,6 +25,7 @@ export interface ChatResult {
     event?: any;
     events?: any[];       // list results, or every entry a cancel/complete touched
     conflicts?: { id: string; title: string; time: string }[];
+    memo?: string;        // what was actually changed (ids + before/after), fed back as history
 }
 
 const CHAT_SENDER = "Iris Chat <you@iris.local>";
@@ -127,8 +129,16 @@ export async function handleChatMessage(req: ChatRequest): Promise<ChatResult> {
         }).join("\n");
 
     const history = (req.history || []).slice(-6)
-        .map(t => `${t.role === "user" ? "User" : "Iris"}: ${String(t.text).slice(0, 400)}`)
+        .map(t => `${t.role === "user" ? "User" : "Iris"}: ${String(t.text).slice(0, 900)}`)
         .join("\n");
+
+    // What "it" / "that" points at: the entries changed in the last Iris turn
+    const lastIris = [...(req.history || [])].reverse().find(t => t.role === "iris" && /\[.*[0-9a-f]{24}.*\]/.test(t.text));
+    const lastIds = lastIris ? [...new Set(String(lastIris.text).match(/[0-9a-f]{24}/g) || [])] : [];
+    const lastEntries = known.filter(e => lastIds.includes(String(e._id)));
+    const focus = lastEntries.length
+        ? `\nLast changed by you: ${lastEntries.map(e => `${e._id} (${e.title})`).join(", ")}. Use this ONLY when the new message has a pronoun ("it", "that", "this one") or is a correction and names no entry. If the message names an entry, use the entry it names. A new "block/add/create" request is always a new entry.\n`
+        : "";
 
     const prompt = `
 You are Iris, a calendar assistant inside a macOS menubar app. Turn the user's message into exactly ONE action on their calendar.
@@ -138,7 +148,13 @@ Current local date-time: ${nowLabel} (${timeZone}). Resolve "today", "tomorrow",
 The user's calendar (id | date | start–end (duration) | title | status | priority | when it was added | notes):
 ${calendarContext}
 
-${history ? `Recent conversation — ONLY for resolving references like "that", "it", "make it 5 hours". Judge the new message on its own; never repeat an earlier action just because it appears here:\n${history}\n` : ""}
+${history ? `Recent conversation — ONLY for resolving references like "that", "it", "make it 5 hours". Iris turns end with [what was changed: ids, before → after]. Judge the new message on its own; never repeat an earlier action just because it appears here:\n${history}\n` : ""}
+${focus}Follow-ups and corrections:
+- "it", "that", "this one", "to it" mean the entry changed in the LAST Iris turn (its id is in the [...] note), unless the user names another entry.
+- If the user corrects you ("no", "not that", "I meant", "undo that", "wrong one", "cut that"), FIRST revert your last change using the "from" values in the note (reschedule back; "restore" anything you deleted), THEN do what they actually meant, using "also" for the extra steps.
+- Words like "cut / remove / undo that" inside a correction refer to YOUR last change, never to deleting the entry. Only "cancel" an entry when the user clearly asks to delete that specific entry.
+- If you're not sure which entry they mean, use "clarify" instead of guessing.
+
 Actions:
 - "create": add a new entry. Blocking time ("block my calendar", "I'm busy", "hold 2 hours for gym") → eventType "BLOCK". Meetings, exams, interviews etc. use the matching type.
 - "cancel": delete / remove / cancel / clear / trash existing entries (they disappear from the calendar). Set targetIds (one or many, e.g. "clear tomorrow evening" → every matching entry).
@@ -148,12 +164,13 @@ Actions:
 - "sync": ONLY when the user explicitly asks to sync / fetch / check / refresh their email or inbox right now. Reply briefly that you're checking (the app reports what turned up afterwards).
 - Questions like "anything new?", "what got added?", "what came in today?" are "list": answer from the "added" column (entries added recently), don't sync again.
 - The user may speak Hindi, Hinglish or other languages. Understand them; reply in the same language they used. If a message isn't about the calendar or is unclear, use "clarify" and ask in one short line.
+- "restore": bring back entries you deleted (ids from the [...] note). Set targetIds.
 - "clarify": the request is missing something you truly cannot assume (e.g. no time at all for a meeting), or matches several entries. Ask ONE short question in "reply".
 
 Think before answering (use the "reasoning" field, it is never shown to the user):
 - Find the exact entries involved and read their start, END and notes. An entry's end is start + duration: a flight "05:30–07:25" departs 05:30 and LANDS 07:25. "When does X end/land/finish" → the end time; "when does it start/leave" → the start.
 - Relative times are anchored to other entries: "right after my flight lands" → start at that flight's end time; "before the meeting" → end at the meeting's start; "an hour after class" → class end + 60.
-- Travel to or from an existing entry is NOT a new entry: set "travelBefore" / "travelAfter" (minutes) on that entry with "reschedule" (e.g. "2 hours to get to the airport before my flight" → flight changes.travelBefore 120; "45 min to get home after landing" → flight changes.travelAfter 45). Use 0 to remove it. Only create a standalone "TRAVEL" entry when there is no event to attach it to.
+- Travel to or from an existing entry is NOT a new entry: set "travelBefore" / "travelAfter" (minutes) on that entry with "reschedule" (e.g. "2 hours to get to the airport before my flight" → flight changes.travelBefore 120; "45 min to get home after landing" → flight changes.travelAfter 45). Use 0 to remove it. "Travel to X" / "to get there" = travelBefore; "travel back / home / after" = travelAfter; unclear → travelBefore. Only create a standalone "TRAVEL" entry when there is no event to attach it to.
 - If the user gives a new length ("make it 45 minutes") and an anchor, set BOTH time and duration. "7:25 to 8:10" → time "07:25", duration 45.
 - Do the minute arithmetic explicitly, then double-check the result against the calendar before writing the reply. The reply must state the same times you put in the JSON.
 
@@ -162,7 +179,7 @@ Rules:
 - "from 4PM to 10PM" → time "16:00", duration 360.
 - name: 1–4 words naming the activity, Title Case, no dates, no filler ("Office", "Gym", "Design Review").
 - priority: "medium" unless the user signals urgency (then "high") or it is clearly optional (then "low").
-- targetIds / targetId MUST be ids copied exactly from the calendar above. Never invent ids.
+- targetIds / targetId MUST be ids copied exactly from the calendar above (or, for "restore", from the [...] note). Never invent ids.
 - reply: this is read aloud by a voice assistant, so write it the way a warm, friendly assistant would SAY it — chatty but not gushing.
   - 1 to 3 short sentences, about 15–45 words. Natural spoken flow with connectors like "first", "then", "after that", "and in the evening".
   - Say times the way people speak ("four in the afternoon", "from four to ten tonight", "first thing in the morning"), never "16:00".
@@ -176,21 +193,22 @@ Rules:
 Return ONLY JSON in this shape (omit keys that do not apply):
 {
   "reasoning": string,
-  "action": "create" | "cancel" | "complete" | "reschedule" | "list" | "sync" | "clarify",
+  "action": "create" | "cancel" | "complete" | "reschedule" | "restore" | "list" | "sync" | "clarify",
   "reply": string,
   "event": { "name": string, "description": string, "eventType": string, "date": "YYYY-MM-DD", "time": "HH:MM", "duration": number, "priority": string },
   "targetIds": [string],
   "targetId": string,
   "changes": { "date": "YYYY-MM-DD", "time": "HH:MM", "duration": number, "travelBefore": number, "travelAfter": number },
   "listFrom": "YYYY-MM-DD",
-  "listTo": "YYYY-MM-DD"
+  "listTo": "YYYY-MM-DD",
+  "also": [{ "action": "reschedule" | "cancel" | "complete" | "restore", "targetIds": [string], "changes": {...} }]
 }
 
 User: ${req.message}
 `;
 
     // Low thinking: enough to read the calendar and do time arithmetic, still quick for voice
-    const raw = (await generateWithFallback(prompt, { json: true, temperature: 0.3, thinking: "low", timeoutMs: 15000 })) || "{}";
+    const raw = (await generateWithFallback(prompt, { json: true, temperature: 0.3, thinking: "medium", timeoutMs: 20000 })) || "{}";
     let parsed: any;
     try {
         parsed = JSON.parse(raw.trim().replace(/^```json|```$/g, ""));
@@ -203,109 +221,136 @@ User: ${req.message}
     const reply = typeof parsed.reply === "string" && parsed.reply.trim() ? parsed.reply.trim() : "Done.";
     logger.info(`Chat: "${req.message}" → ${action}${parsed.reasoning ? ` (${String(parsed.reasoning).slice(0, 200)})` : ""}`);
 
-    switch (action) {
-        case "create": {
-            const e = parsed.event || {};
-            if (!DATE_RE.test(e.date) || !TIME_RE.test(e.time)) {
-                return { action: "clarify", reply: "What day and time should I put that on?" };
-            }
-            const eventType = EVENT_TYPES.includes(String(e.eventType).toUpperCase()) ? String(e.eventType).toUpperCase() : "BLOCK";
-            const duration = clampDuration(e.duration);
-            const title = titleFor(eventType, e.name);
-            const conflicts = await findConflicts(e.date, e.time, duration);
+    const fmtState = (e: IEvent) => `${isoDay(e.date)} ${e.time} ${e.duration || 60}min travelBefore ${e.travelBefore || 0} travelAfter ${e.travelAfter || 0}`;
+    const notes: string[] = [];
 
-            const eventHash = generateEventHash(`${title}|${e.date}|${e.time}`, eventType, CHAT_SENDER);
-            const existing = await Event.findOne({ eventHash });
-            if (existing && existing.isActive) {
-                return { action: "create", reply: "That's already on your calendar.", event: existing, conflicts };
-            }
-
-            const doc = existing
-                ? Object.assign(existing, { isActive: true, eventStatus: "pending", duration })
-                : new Event({
-                    title,
-                    description: (e.description || `Created from Iris chat: "${req.message}"`).slice(0, 300),
-                    eventType,
-                    date: new Date(e.date),
-                    time: e.time,
-                    duration,
-                    priority: PRIORITIES.includes(e.priority) ? e.priority : "medium",
-                    eventStatus: "pending",
-                    senderEmail: CHAT_SENDER,
-                    eventHash,
-                    source: "chat"
-                });
-            await doc.save();
-            logger.info(`Chat: created "${title}" on ${e.date} ${e.time} (${duration}min)`);
-            return { action, reply, event: doc, conflicts };
-        }
-
-        case "cancel":
-        case "complete": {
-            const ids: string[] = (Array.isArray(parsed.targetIds) ? parsed.targetIds : [parsed.targetId])
-                .map(String).filter((id: string) => knownIds.has(id));
-            if (ids.length === 0) {
-                return { action: "clarify", reply: "Which entry do you mean? I couldn't match it on your calendar." };
-            }
-            const targets = await Event.find({ _id: { $in: ids } });
-            for (const target of targets) {
-                if (action === "complete") target.eventStatus = "completed";
-                else target.isActive = false; // removed everywhere, incl. the calendar feed (restorable)
-                await target.save();
-            }
-            logger.info(`Chat: ${action} ${targets.length} entr${targets.length === 1 ? "y" : "ies"}`);
-            return { action, reply, event: targets[0], events: targets };
-        }
-
-        case "reschedule": {
-            const ids: string[] = (Array.isArray(parsed.targetIds) ? parsed.targetIds : [parsed.targetId])
-                .map(String).filter((id: string) => knownIds.has(id));
-            if (ids.length === 0) {
-                return { action: "clarify", reply: "Which entry do you mean? I couldn't match it on your calendar." };
-            }
-            const c = parsed.changes || {};
-            const targets = await Event.find({ _id: { $in: ids } });
-            for (const target of targets) {
-                if (DATE_RE.test(c.date)) target.date = new Date(c.date);
-                if (TIME_RE.test(c.time)) target.time = c.time;
-                if (c.duration) target.duration = clampDuration(c.duration, target.duration || 60);
-                for (const k of ["travelBefore", "travelAfter"] as const) {
-                    if (c[k] === undefined || c[k] === null) continue;
-                    const n = Math.round(Number(c[k]));
-                    if (Number.isFinite(n) && n >= 0) target[k] = Math.min(n, 12 * 60);
+    async function run(action: string, p: any): Promise<ChatResult> {
+        switch (action) {
+            case "create": {
+                const e = p.event || {};
+                if (!DATE_RE.test(e.date) || !TIME_RE.test(e.time)) {
+                    return { action: "clarify", reply: "What day and time should I put that on?" };
                 }
-                // moving a missed item revives it
-                target.eventStatus = (target.source === "chat" ? "pending" : "rescheduled") as IEvent["eventStatus"];
-                await target.save();
+                const eventType = EVENT_TYPES.includes(String(e.eventType).toUpperCase()) ? String(e.eventType).toUpperCase() : "BLOCK";
+                const duration = clampDuration(e.duration);
+                const title = titleFor(eventType, e.name);
+                const conflicts = await findConflicts(e.date, e.time, duration);
+
+                const eventHash = generateEventHash(`${title}|${e.date}|${e.time}`, eventType, CHAT_SENDER);
+                const existing = await Event.findOne({ eventHash });
+                if (existing && existing.isActive) {
+                    return { action: "create", reply: "That's already on your calendar.", event: existing, conflicts };
+                }
+
+                const doc = existing
+                    ? Object.assign(existing, { isActive: true, eventStatus: "pending", duration })
+                    : new Event({
+                        title,
+                        description: (e.description || `Created from Iris chat: "${req.message}"`).slice(0, 300),
+                        eventType,
+                        date: new Date(e.date),
+                        time: e.time,
+                        duration,
+                        priority: PRIORITIES.includes(e.priority) ? e.priority : "medium",
+                        eventStatus: "pending",
+                        senderEmail: CHAT_SENDER,
+                        eventHash,
+                        source: "chat"
+                    });
+                await doc.save();
+                notes.push(`created ${doc._id} "${title}"`);
+                logger.info(`Chat: created "${title}" on ${e.date} ${e.time} (${duration}min)`);
+                return { action, reply, event: doc, conflicts };
             }
-            const first = targets[0];
-            const conflicts = targets.length === 1 && first.time !== "00:00"
-                ? await findConflicts(isoDay(first.date), first.time, first.duration || 60, String(first._id))
-                : undefined;
-            return { action, reply, event: first, events: targets, conflicts };
-        }
 
-        case "sync": {
-            try {
-                await triggerGoogleScript();
-                return { action, reply };
-            } catch (error) {
-                logger.error("Chat: sync trigger failed", error);
-                return { action: "clarify", reply: "I couldn't reach Gmail just now. Try the Sync button in a moment." };
+            case "cancel":
+            case "complete": {
+                const ids: string[] = (Array.isArray(p.targetIds) ? p.targetIds : [p.targetId])
+                    .map(String).filter((id: string) => knownIds.has(id));
+                if (ids.length === 0) {
+                    return { action: "clarify", reply: "Which entry do you mean? I couldn't match it on your calendar." };
+                }
+                const targets = await Event.find({ _id: { $in: ids } });
+                for (const target of targets) {
+                    notes.push(`${action === "complete" ? "completed" : "deleted"} ${target._id} "${target.title}"`);
+                    if (action === "complete") target.eventStatus = "completed";
+                    else target.isActive = false; // removed everywhere, incl. the calendar feed (restorable)
+                    await target.save();
+                }
+                logger.info(`Chat: ${action} ${targets.length} entr${targets.length === 1 ? "y" : "ies"}`);
+                return { action, reply, event: targets[0], events: targets };
             }
-        }
 
-        case "list": {
-            const fromDay = DATE_RE.test(parsed.listFrom) ? parsed.listFrom : today;
-            const toDay = DATE_RE.test(parsed.listTo) ? parsed.listTo : fromDay;
-            const events = known.filter(e => {
-                const d = isoDay(e.date);
-                return d >= fromDay && d <= toDay && e.eventStatus !== "cancelled";
-            });
-            return { action, reply, events };
-        }
+            case "restore": {
+                const ids: string[] = (Array.isArray(p.targetIds) ? p.targetIds : [p.targetId])
+                    .map(String).filter((id: string) => mongoose.isValidObjectId(id));
+                const targets = await Event.find({ _id: { $in: ids } });
+                for (const t of targets) { t.isActive = true; await t.save(); notes.push(`restored ${t._id} "${t.title}"`); }
+                if (!targets.length) return { action: "clarify", reply: "I couldn't find what to bring back." };
+                return { action: "reschedule", reply, event: targets[0], events: targets };
+            }
 
-        default:
-            return { action: "clarify", reply };
+            case "reschedule": {
+                const ids: string[] = (Array.isArray(p.targetIds) ? p.targetIds : [p.targetId])
+                    .map(String).filter((id: string) => knownIds.has(id));
+                if (ids.length === 0) {
+                    return { action: "clarify", reply: "Which entry do you mean? I couldn't match it on your calendar." };
+                }
+                const c = p.changes || {};
+                const targets = await Event.find({ _id: { $in: ids } });
+                for (const target of targets) {
+                    const before = fmtState(target);
+                    if (DATE_RE.test(c.date)) target.date = new Date(c.date);
+                    if (TIME_RE.test(c.time)) target.time = c.time;
+                    if (c.duration) target.duration = clampDuration(c.duration, target.duration || 60);
+                    for (const k of ["travelBefore", "travelAfter"] as const) {
+                        if (c[k] === undefined || c[k] === null) continue;
+                        const n = Math.round(Number(c[k]));
+                        if (Number.isFinite(n) && n >= 0) target[k] = Math.min(n, 12 * 60);
+                    }
+                    // moving a missed item revives it
+                    target.eventStatus = (target.source === "chat" ? "pending" : "rescheduled") as IEvent["eventStatus"];
+                    await target.save();
+                    notes.push(`changed ${target._id} "${target.title}" from ${before} to ${fmtState(target)}`);
+                }
+                const first = targets[0];
+                const conflicts = targets.length === 1 && first.time !== "00:00"
+                    ? await findConflicts(isoDay(first.date), first.time, first.duration || 60, String(first._id))
+                    : undefined;
+                return { action, reply, event: first, events: targets, conflicts };
+            }
+
+            case "sync": {
+                try {
+                    await triggerGoogleScript();
+                    return { action, reply };
+                } catch (error) {
+                    logger.error("Chat: sync trigger failed", error);
+                    return { action: "clarify", reply: "I couldn't reach Gmail just now. Try the Sync button in a moment." };
+                }
+            }
+
+            case "list": {
+                const fromDay = DATE_RE.test(p.listFrom) ? p.listFrom : today;
+                const toDay = DATE_RE.test(p.listTo) ? p.listTo : fromDay;
+                const events = known.filter(e => {
+                    const d = isoDay(e.date);
+                    return d >= fromDay && d <= toDay && e.eventStatus !== "cancelled";
+                });
+                return { action, reply, events };
+            }
+
+            default:
+                return { action: "clarify", reply };
+        }
     }
+
+    const result = await run(action, parsed);
+    // Follow-up steps in the same message, e.g. undo the last change and then apply the right one
+    const extra = Array.isArray(parsed.also) ? parsed.also.slice(0, 5) : [];
+    for (const step of extra) {
+        if (["cancel", "complete", "reschedule", "restore"].includes(step?.action)) await run(step.action, step);
+    }
+    if (notes.length) result.memo = notes.join("; ");
+    return result;
 }

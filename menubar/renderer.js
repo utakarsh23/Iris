@@ -1016,7 +1016,7 @@ async function sendChat(fromVoice = false) {
 
         body.innerHTML = `<div class="msg-text">${escapeHtml(data.reply)}</div>${receipt(data)}`;
         voiceReply(data.reply, fromVoice, pending);
-        chatHistory.push({ role: 'user', text: message }, { role: 'iris', text: data.reply });
+        chatHistory.push({ role: 'user', text: message }, { role: 'iris', text: data.memo ? `${data.reply} [${data.memo}]` : data.reply });
         chatHistory = chatHistory.slice(-8);
 
         const undoBtn = body.querySelector('[data-undo]');
