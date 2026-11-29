@@ -2,6 +2,7 @@ import express from "express";
 import config from "./config";
 import { connectDB, disconnectDB } from "./db/db";
 import eventRouter from "./api/eventRouter";
+import { requireApiKey, attachTimeZone } from "./api/middleware";
 import { processEmails, triggerGoogleScript } from "./service/pipelineService";
 import { markMissedEvents, cleanupDuplicateEvents } from "./service/eventService";
 import cron from "node-cron";
@@ -16,7 +17,7 @@ async function startServer() {
 
     await connectDB(config.mongodb.uri);
 
-    app.use("/event", eventRouter);
+    app.use("/event", requireApiKey, attachTimeZone, eventRouter);
     app.get("/health", (req, res) => {
         res.send("Iris Working Fine");
     });

@@ -33,6 +33,10 @@ const config = {
     geminiTtsVoice: process.env.GEMINI_TTS_VOICE || "Aoede",
     googleScriptUrl: process.env.GOOGLE_SCRIPT_URL!,
     calendarToken: process.env.CALENDAR_TOKEN || "",
+    // Shared secret the menubar app sends as x-iris-key. Unset = open API (logged as a warning).
+    apiKey: process.env.IRIS_API_KEY || "",
+    // Used when a request doesn't say its time zone (cron jobs, old clients)
+    defaultTimeZone: process.env.DEFAULT_TIMEZONE || "Asia/Kolkata",
     elevenLabs: {
         apiKey: process.env.ELEVENLABS_API_KEY || "",
         sttModel: process.env.ELEVENLABS_STT_MODEL || "scribe_v1",

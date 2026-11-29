@@ -3,6 +3,7 @@ const path = require('path');
 const { shell, ipcRenderer } = require('electron');
 
 let API_BASE = '';
+let API_KEY = '';
 
 // Load .env explicitly for the frontend
 try {
@@ -13,10 +14,27 @@ try {
         if (match && match[1]) {
             API_BASE = match[1].trim();
         }
+        const keyMatch = envContent.match(/^IRIS_API_KEY=(.*)$/m);
+        if (keyMatch && keyMatch[1]) API_KEY = keyMatch[1].trim();
     }
 } catch (e) {
     console.error('Failed to load frontend .env file:', e);
 }
+
+// Every backend call carries the app's key and this Mac's time zone ("today" = your today)
+const USER_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const nativeFetch = window.fetch.bind(window);
+window.fetch = (url, opts = {}) => {
+    const target = typeof url === 'string' ? url : (url && url.url) || '';
+    const base = API_BASE.replace(/\/event\/?$/, '');
+    if (API_BASE && target.startsWith(base)) {
+        const headers = new Headers(opts.headers || {});
+        if (API_KEY) headers.set('x-iris-key', API_KEY);
+        headers.set('x-timezone', USER_TZ);
+        opts = { ...opts, headers };
+    }
+    return nativeFetch(url, opts);
+};
 
 // DOM Elements
 const $ = (id) => document.getElementById(id);
@@ -255,14 +273,21 @@ function setOnline(ok) {
 }
 
 // ========== TRASH ==========
+// Dismiss = really delete (hidden everywhere, incl. the calendar feed). Trash keeps this
+// session's deletions so a mistake can be restored.
 function trashEvent(event) {
     trashedEvents.push(event);
     updateTrashCount();
+    fetch(`${API_BASE}/remove/${event._id}`, { method: 'PUT' })
+        .catch(err => console.error('Delete failed:', err));
 }
 
 function restoreEvent(event) {
     trashedEvents = trashedEvents.filter(e => e._id !== event._id);
     updateTrashCount();
+    fetch(`${API_BASE}/restore/${event._id}`, { method: 'PUT' })
+        .then(() => refreshCurrent())
+        .catch(err => console.error('Restore failed:', err));
 }
 
 function updateTrashCount() {
@@ -277,12 +302,14 @@ function renderTrash() {
         footerStatus.textContent = '0 items in trash';
         return;
     }
+    eventsList.classList.add('animate');
     renderGroups(trashedEvents, createTrashCard);
     footerStatus.textContent = `${trashedEvents.length} item${trashedEvents.length > 1 ? 's' : ''} in trash`;
 }
 
 // ========== RENDER LIST ==========
-function renderEvents(events) {
+function renderEvents(events, animate = true) {
+    eventsList.classList.toggle('animate', animate);
     if (!events || events.length === 0) {
         showEmpty('calm', "You're all clear", 'Nothing scheduled. Ask Iris to plan something.');
         return;
@@ -292,12 +319,14 @@ function renderEvents(events) {
 
 function renderGroups(events, makeCard) {
     eventsList.innerHTML = '';
+    let i = 0; // stagger index for the entrance animation
 
     for (const { label, isToday, items } of groupByDate(events)) {
         const group = document.createElement('div');
         group.className = 'date-group';
 
         const labelEl = document.createElement('div');
+        labelEl.style.setProperty('--i', Math.min(i++, 12));
         labelEl.className = `date-label${isToday ? ' is-today' : ''}`;
         labelEl.innerHTML = `<span>${escapeHtml(label)}</span><span class="date-count">${items.length} item${items.length > 1 ? 's' : ''}</span>`;
         group.appendChild(labelEl);
@@ -307,7 +336,11 @@ function renderGroups(events, makeCard) {
         items
             .slice()
             .sort((a, b) => (a.time || '00:00').localeCompare(b.time || '00:00'))
-            .forEach(event => body.appendChild(makeCard(event)));
+            .forEach(event => {
+                const card = makeCard(event);
+                card.style.setProperty('--i', Math.min(i++, 12));
+                body.appendChild(card);
+            });
         group.appendChild(body);
 
         eventsList.appendChild(group);
@@ -1422,6 +1455,21 @@ async function speakReply(text, msgEl) {
     }
 }
 
+// ========== LOGO RING ==========
+(function brandRing() {
+    const SIZE = 32;
+    const ctx = IrisRing.setup($('brandRing'), SIZE);
+    let t = 0.8, last = performance.now();
+    const tick = (now) => {
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        t += dt * 0.4;
+        IrisRing.draw(ctx, SIZE, t, 0.06);
+        requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+})();
+
 // ========== CHAT BAR RING ==========
 // A tiny live Iris ring: drifts calmly, livens up while you type and while Iris is working.
 (function composerRing() {
@@ -1544,7 +1592,7 @@ setInterval(async () => {
                 if (currentView === 'list' && currentTab === 'upcoming' && searchClear.classList.contains('hidden')) {
                     const trashedIds = new Set(trashedEvents.map(e => e._id));
                     const filteredEvents = deduplicateEventsList(data.events.filter(e => !trashedIds.has(e._id)));
-                    renderEvents(filteredEvents);
+                    renderEvents(filteredEvents, false); // silent refresh: no entrance animation
                     updateHero(filteredEvents);
                 }
             }

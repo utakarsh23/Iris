@@ -1,5 +1,5 @@
 import { Event, IEvent } from "../model/eventsSchema";
-import { updateEvent, deleteEvent, getAllUpcomingEvents, eventsByDate, pastEvents, allEvents, searchEvents, eventsInRange } from "../service/eventService";
+import { updateEvent, deleteEvent, restoreEvent, getAllUpcomingEvents, eventsByDate, pastEvents, allEvents, searchEvents, eventsInRange } from "../service/eventService";
 import { Request, Response } from 'express';
 import { processWebhookEmails, triggerGoogleScript } from "../service/pipelineService";
 import { dailyMailSummary } from "../service/aiService";
@@ -8,6 +8,7 @@ import { transcribeAudio, synthesizeSpeech } from "../service/voiceService";
 import { DailySummary } from "../model/dailySummary";
 import { logger } from "../utils/logger";
 import config from "../config";
+import { todayKey, todayStart } from "../utils/time";
 
 
 async function changeEvent(req: Request, res: Response) {
@@ -46,7 +47,7 @@ async function removeEvent(req: Request, res: Response) {
 
 async function getUpcomingEvents(req: Request, res: Response) {
     try {
-        const events = await getAllUpcomingEvents();
+        const events = await getAllUpcomingEvents(res.locals.tz);
         return res.status(200).json({ message: "Events fetched successfully", events });
     } catch (error) {
         logger.error("Error fetching upcoming events", error);
@@ -74,7 +75,7 @@ async function getPastEvents(req: Request, res: Response) {
         if (req.params.days) {
             days = Number(req.params.days);
         }
-        const events = await pastEvents(days);
+        const events = await pastEvents(days, res.locals.tz);
         return res.status(200).json({ message: "Events fetched successfully", events });
     } catch (error) {
         logger.error("Error fetching past events", error);
@@ -84,7 +85,7 @@ async function getPastEvents(req: Request, res: Response) {
 
 async function getAllEvents(req: Request, res: Response) {
     try {
-        const events = await allEvents();
+        const events = await allEvents(res.locals.tz);
         return res.status(200).json({ message: "Events fetched successfully", events });
     } catch (error) {
         logger.error("Error fetching all events", error);
@@ -136,25 +137,26 @@ async function search(req: Request, res: Response) {
 
 async function getDailySummary(req: Request, res: Response) {
     try {
+        const tz: string = res.locals.tz;
+        const day = todayStart(tz);
+        const key = todayKey(tz);
 
-        // Check if we already have today's summary
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const existing = await DailySummary.findOne({ date: today });
+        // What's still left today (done/cancelled tasks shouldn't be in the brief)
+        const events = (await getAllUpcomingEvents(tz) || []) as IEvent[];
+        const remaining = events.filter((e: IEvent) =>
+            new Date(e.date).toISOString().slice(0, 10) === key &&
+            !["completed", "cancelled"].includes(e.eventStatus));
 
-        if (existing) {
+        // Rewrite the brief only when today's tasks changed since it was written
+        const fingerprint = remaining
+            .map(e => `${e._id}:${e.eventStatus}:${e.time}`)
+            .sort().join("|");
+        const existing = await DailySummary.findOne({ date: day });
+        if (existing && existing.fingerprint === fingerprint) {
             return res.status(200).json({ summary: existing.summary });
         }
 
-        // Generate a new one
-        const events = await getAllUpcomingEvents() as IEvent[];
-        const todaysEvents = events.filter((e: IEvent) => {
-            const eDate = new Date(e.date).toISOString().split('T')[0];
-            const tDate = new Date().toISOString().split('T')[0];
-            return eDate === tDate;
-        }) as IEvent[];
-
-        const summary = await dailyMailSummary(todaysEvents);
+        const summary = await dailyMailSummary(remaining, day, fingerprint);
         return res.status(200).json({ summary });
     } catch (error) {
         logger.error("Error getting daily summary", error);
@@ -174,13 +176,24 @@ async function chat(req: Request, res: Response) {
         const result = await handleChatMessage({
             message: message.trim(),
             now,
-            timeZone,
+            timeZone: timeZone || res.locals.tz,
             history: Array.isArray(history) ? history : []
         });
         return res.status(200).json(result);
     } catch (error) {
         logger.error("Error handling chat message", error);
         return res.status(500).json({ message: "Iris couldn't process that right now" });
+    }
+}
+
+async function undeleteEvent(req: Request, res: Response) {
+    try {
+        const { eventId } = req.params as { eventId: string };
+        const event = await restoreEvent(eventId);
+        return res.status(200).json({ message: "Event restored", event });
+    } catch (error) {
+        logger.error("Error restoring event", error);
+        return res.status(500).json({ message: "Error restoring event" });
     }
 }
 
@@ -235,4 +248,4 @@ async function speak(req: Request, res: Response) {
     }
 }
 
-export { speak, transcribe, getEventsInRange, chat, changeEvent, removeEvent, getUpcomingEvents, getEventsByDate, getPastEvents, getAllEvents, loadNewEvents, loadNewEventsWebhook, search, getDailySummary };
+export { undeleteEvent, speak, transcribe, getEventsInRange, chat, changeEvent, removeEvent, getUpcomingEvents, getEventsByDate, getPastEvents, getAllEvents, loadNewEvents, loadNewEventsWebhook, search, getDailySummary };

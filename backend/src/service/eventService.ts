@@ -1,5 +1,7 @@
 import { Event, IEvent } from "../model/eventsSchema";
 import { logger } from "../utils/logger";
+import config from "../config";
+import { todayStart, addDays } from "../utils/time";
 
 
 // ─── Multi-Factor Matching & Deduplication Utilities ───────────────────
@@ -394,10 +396,17 @@ async function deleteEvent(eventId: string) {
     }
 }
 
-async function getAllUpcomingEvents() {
+async function restoreEvent(eventId: string) {
+    const event = await Event.findById(eventId);
+    if (!event) throw new Error("Event not found");
+    event.isActive = true;
+    await event.save();
+    return event;
+}
+
+async function getAllUpcomingEvents(tz: string = config.defaultTimeZone) {
     try {
-        const startOfToday = new Date();
-        startOfToday.setHours(0, 0, 0, 0);
+        const startOfToday = todayStart(tz);
         const events = await Event.find({ isActive: true, date: { $gte: startOfToday } }).sort({ date: 1 });
         return deduplicateEventsList(events);
     } catch (error) {
@@ -414,12 +423,10 @@ async function eventsByDate(date: string) {
     }
 }
 
-async function pastEvents(days: number) {
+async function pastEvents(days: number, tz: string = config.defaultTimeZone) {
     try {
-        const startOfToday = new Date();
-        startOfToday.setHours(0, 0, 0, 0);
-        const startOfPast = new Date(startOfToday);
-        startOfPast.setDate(startOfToday.getDate() - days);
+        const startOfToday = todayStart(tz);
+        const startOfPast = addDays(startOfToday, -days);
         const events = await Event.find({ isActive: true, date: { $gte: startOfPast, $lt: startOfToday } }).sort({ date: 1 });
         return deduplicateEventsList(events);
     } catch (error) {
@@ -435,10 +442,10 @@ async function eventsInRange(from: string, to: string) {
     return deduplicateEventsList(events);
 }
 
-async function allEvents() {
+async function allEvents(tz: string = config.defaultTimeZone) {
     try {
-        const upcoming = await getAllUpcomingEvents() || [];
-        const past = await pastEvents(7) || [];
+        const upcoming = await getAllUpcomingEvents(tz) || [];
+        const past = await pastEvents(7, tz) || [];
         return { upcoming, past };
     } catch (error) {
         console.error("Error fetching events:", error);
@@ -466,10 +473,9 @@ async function searchEvents(query: string) {
     }
 }
 
-async function markMissedEvents() {
+async function markMissedEvents(tz: string = config.defaultTimeZone) {
     try {
-        const startOfToday = new Date();
-        startOfToday.setHours(0, 0, 0, 0);
+        const startOfToday = todayStart(tz);
 
         const result = await Event.updateMany(
             { isActive: true, eventStatus: 'pending', date: { $lt: startOfToday } },
@@ -529,6 +535,7 @@ export {
     updateEventStatus,
     updateEvent,
     deleteEvent,
+    restoreEvent,
     getAllUpcomingEvents,
     eventsByDate,
     pastEvents,

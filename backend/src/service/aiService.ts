@@ -161,26 +161,25 @@ async function summarizeEmails(emails: any[]): Promise<any[]> {
     }
 }
 
-async function dailyMailSummary(events: any[]): Promise<string> {
+async function dailyMailSummary(events: any[], day: Date, fingerprint = ""): Promise<string> {
     try {
-
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        const today = day;
 
         if (!events || events.length === 0) {
+            const free = "Nothing left on your plate today. Enjoy the free time!";
             await DailySummary.findOneAndUpdate(
                 { date: today },
-                { summary: "No tasks scheduled for today. Enjoy your free day!" },
+                { summary: free, fingerprint },
                 { upsert: true, new: true }
             );
-            return "No tasks scheduled for today. Enjoy your free day!";
+            return free;
         }
 
         const context = events.map(e =>
             `- ${e.title} (${e.priority} priority) at ${e.time || 'no time'}`
         ).join('\n');
 
-        const prompt = `You are Iris, a personal schedule assistant. Summarise the user's day in ONE short casual sentence (20-30 words). Be friendly. Mention the most important task by name.\n\nToday's tasks:\n${context}`;
+        const prompt = `You are Iris, a personal schedule assistant. Summarise what's still left of the user's day in ONE short casual sentence (20-30 words). Be friendly. Mention the most important task by its plain name (drop prefixes like "Form:" or "Event:").\n\nToday's remaining tasks:\n${context}`;
 
         logger.info("Generating daily AI briefing");
         const summary = (await generateWithFallback(prompt, { fast: true, timeoutMs: 15000 }))?.trim() || "Have a great day!";
@@ -188,7 +187,7 @@ async function dailyMailSummary(events: any[]): Promise<string> {
         // Save to DB
         await DailySummary.findOneAndUpdate(
             { date: today },
-            { summary },
+            { summary, fingerprint },
             { upsert: true, new: true }
         );
 
