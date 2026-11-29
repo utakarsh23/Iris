@@ -7,6 +7,7 @@ import { handleChatMessage } from "../service/chatService";
 import { transcribeAudio, synthesizeSpeech } from "../service/voiceService";
 import { captureEvents } from "../service/captureService";
 import { DailySummary } from "../model/dailySummary";
+import { openTodosToday } from "../service/todoService";
 import { logger } from "../utils/logger";
 import config from "../config";
 import { todayKey, todayStart, nowMinutes } from "../utils/time";
@@ -148,16 +149,20 @@ async function getDailySummary(req: Request, res: Response) {
             new Date(e.date).toISOString().slice(0, 10) === key &&
             !["completed", "cancelled"].includes(e.eventStatus));
 
-        // Rewrite the brief only when today's tasks changed since it was written
-        const fingerprint = remaining
-            .map(e => `${e._id}:${e.eventStatus}:${e.time}`)
-            .sort().join("|");
+        const todos = await openTodosToday(tz);
+
+        // Rewrite the brief only when today's tasks (and top to-dos) changed since it was written
+        const fingerprint = [
+            ...remaining.map(e => `${e._id}:${e.eventStatus}:${e.time}`),
+            ...todos.filter(t => ["ultra-high", "high"].includes(t.effectivePriority)).slice(0, 3)
+                .map(t => `todo:${t._id}:${t.effectivePriority}:${t.time}`)
+        ].sort().join("|");
         const existing = await DailySummary.findOne({ date: day });
         if (existing && existing.fingerprint === fingerprint) {
             return res.status(200).json({ summary: existing.summary });
         }
 
-        const summary = await dailyMailSummary(remaining, day, fingerprint);
+        const summary = await dailyMailSummary(remaining, day, fingerprint, todos);
         return res.status(200).json({ summary });
     } catch (error) {
         logger.error("Error getting daily summary", error);
@@ -299,12 +304,15 @@ async function getBrief(req: Request, res: Response) {
         const greeting = hour < 12 ? "Good morning." : hour < 17 ? "Good afternoon." : "Good evening.";
         const clean = (t: string) => t.replace(/^[^:]{1,20}:/, "").trim();
 
+        const todos = await openTodosToday(tz);
         let text = greeting;
-        if (today.length === 0) {
+        if (today.length === 0 && !todos.some(t => ["ultra-high", "high"].includes(t.effectivePriority))) {
             text += " Nothing left on your plate today.";
         } else {
             const fingerprintless = await dailyMailSummary(today, todayStart(tz),
-                today.map(e => `${e._id}:${e.eventStatus}:${e.time}`).sort().join("|"));
+                [...today.map(e => `${e._id}:${e.eventStatus}:${e.time}`),
+                 ...todos.filter(t => ["ultra-high", "high"].includes(t.effectivePriority)).slice(0, 3)
+                     .map(t => `todo:${t._id}:${t.effectivePriority}:${t.time}`)].sort().join("|"), todos);
             text += " " + fingerprintless;
         }
         if (next) {

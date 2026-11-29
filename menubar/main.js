@@ -52,6 +52,26 @@ ipcMain.on('show-notification', (event, { title, body }) => {
     notif.show();
 });
 
+// Reminder notifications: "Done" and "Snooze 10 min" buttons. Clicking the notification opens Iris.
+// Kept in a map so they aren't garbage-collected (their button handlers would stop firing).
+const liveReminders = new Map();
+ipcMain.on('show-reminder', (event, { id, title, body }) => {
+    const old = liveReminders.get(id);
+    if (old) old.close();
+    const notif = new Notification({
+        title,
+        body,
+        actions: [{ type: 'button', text: 'Done' }, { type: 'button', text: 'Snooze 10 min' }],
+        closeButtonText: 'Close'
+    });
+    const send = (action) => mb.window && mb.window.webContents.send('reminder-action', { id, action });
+    notif.on('action', (_e, index) => send(index === 0 ? 'done' : 'snooze'));
+    notif.on('click', () => { mb.showWindow(); send('open'); });
+    notif.on('close', () => liveReminders.delete(id));
+    liveReminders.set(id, notif);
+    notif.show();
+});
+
 mb.on('after-create-window', () => {
     // Uncomment to open devtools for debugging
     // mb.window.webContents.openDevTools({ mode: 'detach' });

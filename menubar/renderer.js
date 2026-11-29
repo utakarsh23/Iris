@@ -114,6 +114,9 @@ function refreshCurrent() {
         loadCalendar();
     } else if (currentTab === 'trash') {
         renderTrash();
+    } else if (currentTab === 'todo') {
+        if (!eventsList.querySelector('.todo-add')) showLoading();
+        renderTodoTab();
     } else {
         fetchEvents();
     }
@@ -704,6 +707,9 @@ async function loadCalendar() {
         }
         const trashedIds = new Set(trashedEvents.map(e => e._id));
         calWeekEvents = events.filter(e => !trashedIds.has(e._id) && e.eventStatus !== 'cancelled');
+        try {
+            calWeekTodos = (await todoRequest(`/range?from=${from}&to=${to}`)).todos || [];
+        } catch { calWeekTodos = []; /* older backend without to-dos */ }
         markUpdated();
     } catch (err) {
         console.error('Calendar fetch failed:', err);
@@ -726,8 +732,10 @@ function renderCalendar() {
         const d = new Date(start); d.setDate(d.getDate() + i);
         const key = ymd(d);
         const dayEvents = calWeekEvents.filter(e => eventDay(e) === key);
-        const dots = dayEvents.slice(0, 3)
-            .map(e => `<span style="--c:${PRIORITY_COLOR[(e.priority || 'low').toLowerCase()]}"></span>`).join('');
+        const hasTodos = todosOn(key).some(t => !t.done);
+        const dots = dayEvents.slice(0, hasTodos ? 2 : 3)
+            .map(e => `<span style="--c:${PRIORITY_COLOR[(e.priority || 'low').toLowerCase()]}"></span>`).join('')
+            + (hasTodos ? '<span class="todo-dot"></span>' : '');
 
         const btn = document.createElement('button');
         btn.className = `wday${key === todayKey ? ' is-today' : ''}${key === selKey ? ' selected' : ''}`;
@@ -752,9 +760,12 @@ function renderDay(events) {
 
     $('dayTitle').textContent = calSelected.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' });
     const booked = timed.reduce((sum, e) => sum + (e.duration || 60), 0);
+    const openTodos = todosOn(ymd(calSelected)).filter(t => !t.done).length;
+    const todoNote = openTodos ? `${openTodos} to-do${openTodos > 1 ? 's' : ''}` : '';
     $('daySum').textContent = events.length === 0
-        ? 'Nothing scheduled'
-        : `${booked ? `${+(booked / 60).toFixed(1)} h booked · ` : ''}${events.length} item${events.length > 1 ? 's' : ''}`;
+        ? (todoNote || 'Nothing scheduled')
+        : `${booked ? `${+(booked / 60).toFixed(1)} h booked · ` : ''}${events.length} item${events.length > 1 ? 's' : ''}${todoNote ? ' · ' + todoNote : ''}`;
+    renderDayTodos();
 
     // All-day strip
     const allDayRow = $('allDayRow');
@@ -769,6 +780,11 @@ function renderDay(events) {
         const s = toMinutes(e.time) - (e.travelBefore || 0);
         firstHour = Math.max(0, Math.min(firstHour, Math.floor(s / 60)));
         lastHour = Math.max(lastHour, Math.min(24, Math.ceil((toMinutes(e.time) + (e.duration || 60) + (e.travelAfter || 0)) / 60)));
+    });
+    todosOn(ymd(calSelected)).filter(t => t.time).forEach(t => {
+        const m = toMinutes(t.time);
+        firstHour = Math.max(0, Math.min(firstHour, Math.floor(m / 60)));
+        lastHour = Math.max(lastHour, Math.min(24, Math.ceil((m + 30) / 60)));
     });
 
     const HOUR = 44;
@@ -822,6 +838,8 @@ function renderDay(events) {
         if (e.travelBefore) strip(s - e.travelBefore, e.travelBefore, 'to');
         if (e.travelAfter) strip(s + dur, e.travelAfter, 'after');
     });
+
+    drawReminderMarkers(grid, firstHour, HOUR);
 
     // Now line + scroll position
     const wrap = $('dayGridWrap');
@@ -959,13 +977,16 @@ function appendIris(bodyHtml) {
 
 function receipt(result) {
     const { action, event, events, conflicts } = result;
+    if (TODO_ACTIONS.includes(action)) return todoReceipt(result);
+    if (action === 'list' && (!events || !events.length) && result.todos && result.todos.length) return todoReceipt(result);
 
     if (action === 'list') {
         if (!events || events.length === 0) return '';
         const rows = events.slice(0, 8).map(e =>
             `<div><b>${escapeHtml(isTimed(e) ? timeRange(e).split(' – ')[0] : 'All day')}</b><span>${escapeHtml(cleanTitleOf(e))}</span></div>`
         ).join('');
-        return `<div class="receipt"><div class="receipt-head"><span>On your calendar</span><span>${events.length}</span></div><div class="receipt-list">${rows}</div></div>`;
+        return `<div class="receipt"><div class="receipt-head"><span>On your calendar</span><span>${events.length}</span></div><div class="receipt-list">${rows}</div></div>`
+            + (result.todos && result.todos.length ? todoReceipt(result) : '');
     }
     // several entries removed / completed at once: one compact list
     if (['cancel', 'complete', 'reschedule'].includes(action) && events && events.length > 1) {
@@ -1053,6 +1074,24 @@ async function sendChat(fromVoice = false) {
             });
         }
 
+        const undoTodo = body.querySelector('[data-undo-todo]');
+        if (undoTodo) {
+            undoTodo.addEventListener('click', async () => {
+                undoTodo.disabled = true;
+                undoTodo.textContent = 'Undoing…';
+                try {
+                    await todoRequest(`/${undoTodo.dataset.undoTodo}/remove`, 'PUT');
+                    undoTodo.textContent = 'Undone';
+                    body.querySelector('.receipt').classList.add('faded');
+                    chatHistory.push({ role: 'iris', text: `(the user undid that: removed to-do ${undoTodo.dataset.undoTodo})` });
+                    refreshTodayTodos();
+                    refreshCurrent();
+                } catch {
+                    undoTodo.textContent = 'Undo failed';
+                }
+            });
+        }
+
         const showBtn = body.querySelector('[data-show]');
         if (showBtn) {
             showBtn.addEventListener('click', () => {
@@ -1069,9 +1108,10 @@ async function sendChat(fromVoice = false) {
             });
             updateTrashCount();
         }
-        if (['create', 'cancel', 'complete', 'reschedule'].includes(data.action)) {
+        if (['create', 'cancel', 'complete', 'reschedule', ...TODO_ACTIONS].includes(data.action) || (data.todos && data.todos.length)) {
             refreshCurrent();
         }
+        if (TODO_ACTIONS.includes(data.action) || (data.todos && data.todos.length)) refreshTodayTodos();
         if (data.action === 'sync') reportSyncResults(fromVoice);
     } catch (err) {
         console.error('Chat failed:', err);
@@ -1670,6 +1710,9 @@ setInterval(async () => {
         // Silently fail in background if backend is offline
     }
 
+    // Reminders + the To-do badge
+    refreshTodayTodos();
+
     // Also refresh the AI daily summary in the menubar
     fetchDailySummary();
 }, 60000);
@@ -1684,6 +1727,7 @@ setInterval(async () => {
 
 // Listen for system wake from main process
 ipcRenderer.on('system-wake', async () => {
+    refreshTodayTodos();
     try {
         const res = await fetch(`${API_BASE}/upcoming`);
         if (res.ok) {
@@ -1886,6 +1930,385 @@ function deduplicateEventsList(events) {
     return result;
 }
 
+
+// ========== TO-DOS & REMINDERS ==========
+// A reminder is a to-do with a time. Every to-do belongs to a day; open ones from earlier days
+// carry over to today (the backend says so in displayDay / carriedDays) until they're ticked.
+const TODO_API = () => `${API_BASE}/todo`;
+const todoCount = $('todoCount');
+let todayTodos = [];   // open items on today, for reminders + the tab badge
+let calWeekTodos = [];
+
+const TODO_ICONS = {
+    bell: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>',
+    edit: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+    tick: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+    plus: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>'
+};
+const TODO_PRIO = (t) => (t.effectivePriority || t.priority || 'medium').toLowerCase();
+
+async function todoRequest(path, method = 'GET', body) {
+    const res = await fetch(`${TODO_API()}${path}`, {
+        method,
+        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        body: body ? JSON.stringify(body) : undefined
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || `Request failed (${res.status})`);
+    return data;
+}
+
+function setTodoBadge(list) {
+    todayTodos = list || [];
+    const n = todayTodos.length;
+    todoCount.textContent = n;
+    todoCount.classList.toggle('hidden', n === 0);
+}
+
+async function refreshTodayTodos() {
+    try {
+        const { todos } = await todoRequest('/today');
+        setTodoBadge(todos);
+        checkReminders();
+    } catch { /* offline: keep what we had */ }
+}
+
+/** "6:30 PM" */
+function todoTime(t) {
+    const { time, ampm } = to12h(t.time);
+    return `${time} ${ampm}`;
+}
+
+function reminderDue(t) {
+    return t.time ? new Date(`${t.displayDay}T${t.time}:00`) : null;
+}
+
+function todoMeta(t) {
+    const tags = [];
+    if (t.time) {
+        const past = !t.done && t.displayDay === ymd(new Date()) && reminderDue(t) < new Date();
+        tags.push(`<span class="tag remind${past ? ' is-past' : ''}">${TODO_ICONS.bell}${escapeHtml(todoTime(t))}</span>`);
+    }
+    if (t.snoozedUntil && !t.done && new Date(t.snoozedUntil) > new Date()) {
+        tags.push(`<span class="tag snoozed">Snoozed till ${escapeHtml(new Date(t.snoozedUntil).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }))}</span>`);
+    }
+    if (t.carriedDays) tags.push(`<span class="tag carried">Carried ${t.carriedDays}d</span>`);
+    if (t.source === 'email') tags.push('<span class="tag">From email</span>');
+    return tags.join('');
+}
+
+/** One row: tick · title (+notes) · bell/time, carried, priority · hover: email, edit, delete */
+function createTodoRow(t, onChange) {
+    const row = document.createElement('div');
+    const p = TODO_PRIO(t);
+    row.className = `todo-row${t.done ? ' is-done' : ''}`;
+    row.dataset.id = t._id;
+    row.innerHTML = `
+        <button class="todo-check" style="--c:${t.done ? 'var(--lime)' : PRIORITY_COLOR[p]}" title="${t.done ? 'Mark as not done' : 'Mark as done'}" aria-label="Done">${TODO_ICONS.tick}</button>
+        <div class="todo-main">
+            <div class="todo-title-row">
+                <span class="todo-title" title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</span>
+                <div class="side">
+                    <span class="tag prio-tag prio-${p}">${PRIORITY_LABEL[p] || 'Medium'}</span>
+                    <div class="card-actions">
+                        ${t.emailUrl ? `<button class="open-url-btn" title="Open in Gmail">${ICONS.open}</button>` : ''}
+                        <button class="edit-btn" title="Edit">${TODO_ICONS.edit}</button>
+                        <button class="trash-btn" title="Delete">${ICONS.close}</button>
+                    </div>
+                </div>
+            </div>
+            ${t.notes ? `<div class="todo-notes" title="${escapeHtml(t.notes)}">${escapeHtml(t.notes)}</div>` : ''}
+            <div class="todo-meta">${todoMeta(t)}</div>
+        </div>`;
+
+    row.querySelector('.todo-check').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const done = !t.done;
+        row.classList.toggle('is-done', done); // feels instant; the reload settles the order
+        try {
+            await todoRequest(`/${t._id}`, 'PUT', { done });
+            onChange();
+        } catch (err) {
+            console.error('Tick failed:', err);
+            row.classList.toggle('is-done', !done);
+        }
+    });
+    row.querySelector('.edit-btn').addEventListener('click', (e) => {
+        e.stopPropagation();
+        row.replaceWith(createTodoEditor(t, onChange));
+    });
+    row.querySelector('.trash-btn').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        row.style.transition = 'all 0.22s cubic-bezier(0.16, 1, 0.3, 1)';
+        row.style.opacity = '0';
+        row.style.transform = 'translateX(24px)';
+        try { await todoRequest(`/${t._id}/remove`, 'PUT'); } catch (err) { console.error('Delete failed:', err); }
+        setTimeout(onChange, 180);
+    });
+    const open = row.querySelector('.open-url-btn');
+    if (open) open.addEventListener('click', (e) => { e.stopPropagation(); shell.openExternal(t.emailUrl); });
+    row.addEventListener('dblclick', () => row.replaceWith(createTodoEditor(t, onChange)));
+    return row;
+}
+
+/** Inline editor: title, day, reminder time (empty = plain to-do), priority */
+function createTodoEditor(t, onChange) {
+    const box = document.createElement('div');
+    box.className = 'todo-edit';
+    const p = (t.priority || 'medium').toLowerCase();
+    box.innerHTML = `
+        <input class="t-title" type="text" maxlength="200" value="${escapeHtml(t.title)}" placeholder="What needs doing?">
+        <input class="t-notes" type="text" maxlength="1000" value="${escapeHtml(t.notes || '')}" placeholder="Notes (optional)">
+        <div class="row">
+            <input class="t-date" type="date" value="${escapeHtml(t.done ? t.plannedDay : (t.displayDay || t.plannedDay))}" title="Day">
+            <input class="t-time" type="time" value="${escapeHtml(t.time || '')}" title="Reminder time (leave empty for a plain to-do)">
+            <select class="t-prio" title="Priority">
+                ${['ultra-high', 'high', 'medium', 'low'].map(v => `<option value="${v}"${v === p ? ' selected' : ''}>${PRIORITY_LABEL[v]}</option>`).join('')}
+            </select>
+        </div>
+        <div class="actions">
+            <button class="mini-btn cancel">Cancel</button>
+            <button class="mini-btn primary save">Save</button>
+        </div>`;
+    const $q = (sel) => box.querySelector(sel);
+    const save = async () => {
+        const title = $q('.t-title').value.trim();
+        if (!title) { $q('.t-title').focus(); return; }
+        const body = { title, notes: $q('.t-notes').value.trim(), date: $q('.t-date').value, time: $q('.t-time').value || '' };
+        // only send priority when it actually changed, so it doesn't freeze an automatic one
+        if ($q('.t-prio').value !== p) body.priority = $q('.t-prio').value;
+        $q('.save').disabled = true;
+        try { await todoRequest(`/${t._id}`, 'PUT', body); } catch (err) { console.error('Save failed:', err); }
+        onChange();
+    };
+    $q('.save').addEventListener('click', save);
+    $q('.cancel').addEventListener('click', () => onChange());
+    box.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); save(); }
+        if (e.key === 'Escape') { e.stopPropagation(); onChange(); }
+    });
+    setTimeout(() => $q('.t-title').focus(), 0);
+    return box;
+}
+
+/** "Add a to-do" line. The bell reveals a time field: with a time it becomes a reminder. */
+function createTodoAdd(day, onChange, compact = false) {
+    const form = document.createElement('form');
+    form.className = `todo-add${compact ? ' compact' : ''}`;
+    form.innerHTML = `
+        ${TODO_ICONS.plus}
+        <input type="text" maxlength="200" placeholder="${compact ? 'Add a to-do for this day' : 'Add a to-do · Enter to save'}" aria-label="New to-do">
+        <input class="todo-time-in hidden" type="time" aria-label="Reminder time">
+        <button type="button" class="todo-bell" title="Add a reminder time">${TODO_ICONS.bell}</button>`;
+    const text = form.querySelector('input[type="text"]');
+    const time = form.querySelector('.todo-time-in');
+    const bell = form.querySelector('.todo-bell');
+    bell.addEventListener('click', () => {
+        const show = time.classList.contains('hidden');
+        time.classList.toggle('hidden', !show);
+        bell.classList.toggle('active', show);
+        if (show) time.focus(); else time.value = '';
+    });
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const title = text.value.trim();
+        if (!title) return;
+        text.disabled = true;
+        try {
+            await todoRequest('', 'POST', { title, date: day, time: time.value || '' });
+            text.value = ''; time.value = '';
+            time.classList.add('hidden'); bell.classList.remove('active');
+        } catch (err) { console.error('Add failed:', err); }
+        text.disabled = false;
+        onChange(() => text.focus());
+    });
+    return form;
+}
+
+// ---------- list view: the To-do tab ----------
+async function renderTodoTab(animate = true) {
+    const today = ymd(new Date());
+    const end = new Date(); end.setDate(end.getDate() + 60);
+    let todos;
+    try {
+        todos = (await todoRequest(`/range?from=${today}&to=${ymd(end)}`)).todos || [];
+        markUpdated();
+    } catch (err) {
+        console.error('To-dos failed:', err);
+        setOnline(false);
+        showEmpty('warn', 'Connection failed', 'Is your backend running?');
+        return;
+    }
+    if (currentView !== 'list' || currentTab !== 'todo') return; // user moved on meanwhile
+    setTodoBadge(todos.filter(t => !t.done && t.displayDay === today));
+    const reload = (after) => { renderTodoTab(false).then(() => after && after()); refreshTodayTodos(); };
+
+    eventsList.classList.toggle('animate', animate);
+    eventsList.innerHTML = '';
+    eventsList.appendChild(createTodoAdd(today, (after) => reload(() => {
+        const input = eventsList.querySelector('.todo-add input[type="text"]');
+        if (input) input.focus();
+        after && after();
+    })));
+
+    // today always shows (it's where carried-over things land); later days only when they have items
+    const days = new Map([[today, []]]);
+    todos.forEach(t => { if (!days.has(t.displayDay)) days.set(t.displayDay, []); days.get(t.displayDay).push(t); });
+    let i = 0;
+    [...days.entries()].sort((a, b) => a[0].localeCompare(b[0])).forEach(([day, items]) => {
+        const d = new Date(day + 'T00:00:00');
+        const word = dayWord(d);
+        const open = items.filter(t => !t.done).length;
+        const group = document.createElement('div');
+        group.className = 'date-group';
+        const label = document.createElement('div');
+        label.className = `date-label${day === today ? ' is-today' : ''}`;
+        label.style.setProperty('--i', Math.min(i++, 12));
+        label.innerHTML = `<span>${escapeHtml(['Today', 'Tomorrow'].includes(word) ? `${word} · ${d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric' })}` : d.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' }))}</span><span class="date-count">${open ? `${open} open` : items.length ? 'All done' : 'Nothing yet'}</span>`;
+        group.appendChild(label);
+        if (items.length) {
+            const body = document.createElement('div');
+            body.className = 'date-group-body';
+            items.forEach(t => {
+                const row = createTodoRow(t, () => reload());
+                row.style.setProperty('--i', Math.min(i++, 12));
+                body.appendChild(row);
+            });
+            group.appendChild(body);
+        }
+        eventsList.appendChild(group);
+    });
+
+    loading.classList.add('hidden');
+    emptyState.classList.add('hidden');
+    eventsList.classList.remove('hidden');
+    const openToday = days.get(today).filter(t => !t.done).length;
+    footerStatus.textContent = openToday ? `${openToday} to-do${openToday > 1 ? 's' : ''} left today` : 'All done for today';
+}
+
+// ---------- calendar view: the selected day's to-dos ----------
+function todosOn(key) {
+    return calWeekTodos.filter(t => t.displayDay === key);
+}
+
+function renderDayTodos() {
+    const key = ymd(calSelected);
+    const wrap = $('dayTodos');
+    const items = todosOn(key);
+    const isPast = key < ymd(new Date());
+    wrap.innerHTML = '';
+    // a past day only shows what got ticked then; nothing to add there
+    if (isPast && !items.length) return;
+    const reload = (after) => { loadCalendar().then(() => after && after()); refreshTodayTodos(); };
+
+    const box = document.createElement('div');
+    box.className = 'day-todos-box';
+    if (items.length) {
+        const list = document.createElement('div');
+        list.className = 'day-todos-list';
+        items.forEach(t => list.appendChild(createTodoRow(t, () => reload())));
+        box.appendChild(list);
+    }
+    if (!isPast) box.appendChild(createTodoAdd(key, (after) => reload(() => {
+        const input = $('dayTodos').querySelector('.todo-add input[type="text"]');
+        if (input) input.focus();
+        after && after();
+    }), true));
+    wrap.appendChild(box);
+}
+
+/** Bell markers on the hour grid at each reminder's time */
+function drawReminderMarkers(grid, firstHour, HOUR) {
+    todosOn(ymd(calSelected)).filter(t => t.time).forEach(t => {
+        const m = toMinutes(t.time);
+        if (m < firstHour * 60) return;
+        const el = document.createElement('div');
+        el.className = `cal-remind${t.done ? ' is-done' : ''}`;
+        el.style.top = `${((m - firstHour * 60) / 60) * HOUR + 1}px`;
+        el.innerHTML = `${TODO_ICONS.bell}${escapeHtml(t.title)}`;
+        el.title = `Reminder · ${todoTime(t)} · ${t.title}`;
+        grid.appendChild(el);
+    });
+}
+
+// ---------- reminders → notifications ----------
+// Fires at the reminder's time (or when a snooze ends). Done/Snooze buttons come back as 'reminder-action'.
+const remindedMap = {};
+
+function checkReminders() {
+    const now = Date.now();
+    todayTodos.forEach(t => {
+        if (t.done || !t.time) return;
+        let due = reminderDue(t).getTime();
+        if (t.snoozedUntil && new Date(t.snoozedUntil).getTime() > due) due = new Date(t.snoozedUntil).getTime();
+        const key = `${t._id}-${due}`;
+        // only recent ones: opening the laptop shouldn't replay a whole day of alerts
+        if (due > now || now - due > 3 * 3600000 || remindedMap[key]) return;
+        remindedMap[key] = true;
+        ipcRenderer.send('show-reminder', {
+            id: t._id,
+            title: t.carriedDays ? `Reminder · carried ${t.carriedDays}d` : 'Reminder',
+            body: t.notes ? `${t.title} · ${t.notes}` : t.title
+        });
+    });
+}
+
+ipcRenderer.on('reminder-action', async (_e, { id, action }) => {
+    try {
+        if (action === 'done') await todoRequest(`/${id}`, 'PUT', { done: true });
+        else if (action === 'snooze') await todoRequest(`/${id}/snooze`, 'POST', { minutes: 10 });
+        else if (action === 'open') {
+            closeChat();
+            if (currentView !== 'list') setView('list');
+            document.querySelector('.tab[data-tab="todo"]').click();
+            return;
+        }
+    } catch (err) { console.error('Reminder action failed:', err); }
+    await refreshTodayTodos();
+    refreshCurrent();
+});
+
+// ---------- chat receipts for to-dos ----------
+function todoReceipt(result) {
+    const { action, todos } = result;
+    const list = (todos || []).filter(Boolean);
+    if (!list.length) return '';
+    const head = {
+        add_todo: list[0].time ? 'Reminder set' : 'Added to to-dos',
+        update_todo: list.length > 1 ? `Updated ${list.length}` : 'Updated',
+        complete_todo: list.length > 1 ? `Ticked ${list.length}` : 'Ticked off',
+        remove_todo: list.length > 1 ? `Removed ${list.length}` : 'Removed',
+        restore_todo: 'Restored',
+        list: 'To-dos'
+    }[action] || 'To-dos';
+    const when = (t) => {
+        const d = new Date(t.displayDay + 'T00:00:00');
+        return `${dayWord(d)}${t.time ? ' · ' + todoTime(t) : ''}`;
+    };
+    if (list.length > 1 || action === 'list') {
+        const rows = list.slice(0, 8).map(t => `<div><b>${escapeHtml(t.time ? todoTime(t) : 'To-do')}</b><span>${escapeHtml(t.title)}</span></div>`).join('');
+        return `<div class="receipt"><div class="receipt-head"><span>${action === 'list' ? '' : ICONS.tick}${head}</span><span>${list.length}</span></div><div class="receipt-list">${rows}</div></div>`;
+    }
+    const t = list[0];
+    const p = TODO_PRIO(t);
+    const actions = action === 'add_todo'
+        ? `<div class="receipt-actions"><button class="mini-btn" data-undo-todo="${escapeHtml(t._id)}">Undo</button><button class="mini-btn" data-show="${escapeHtml(t.displayDay)}">Show in calendar</button></div>`
+        : `<div class="receipt-actions"><button class="mini-btn" data-show="${escapeHtml(t.displayDay)}">Show in calendar</button></div>`;
+    return `
+        <div class="receipt${action === 'remove_todo' ? ' faded' : ''}">
+            <div class="receipt-head"><span>${ICONS.tick}${head}</span><span>${t.time ? 'Reminder' : 'To-do'}</span></div>
+            <div class="receipt-grid">
+                <span class="k">Title</span><span class="v strong">${escapeHtml(t.title)}</span>
+                <span class="k">When</span><span class="v">${escapeHtml(when(t))}</span>
+                <span class="k">Priority</span><span class="v">${escapeHtml(PRIORITY_LABEL[p] || 'Medium')}${t.carriedDays ? ` · carried ${t.carriedDays}d` : ''}</span>
+            </div>
+            ${action === 'remove_todo' ? '' : actions}
+        </div>`;
+}
+
+const TODO_ACTIONS = ['add_todo', 'update_todo', 'complete_todo', 'remove_todo', 'restore_todo'];
+
 // ========== INIT ==========
 setView(currentView);
 fetchDailySummary();
+refreshTodayTodos();

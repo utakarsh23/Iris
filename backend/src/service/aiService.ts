@@ -63,8 +63,9 @@ async function generateWithFallback(prompt: string | any[], opts: GenerateOption
 
 
 
-async function summarizeEmails(emails: any[]): Promise<any[]> {
-    if (!emails || emails.length === 0) return [];
+/** Calendar events plus to-dos (things asked of you with no meeting to attend) found in emails */
+async function summarizeEmails(emails: any[]): Promise<{ events: any[]; todos: any[] }> {
+    if (!emails || emails.length === 0) return { events: [], todos: [] };
 
     const emailsContext = emails.map((e, index) =>
         `EmailIndex: ${index}\nFrom: ${e.from}\nSubject: ${e.subject}\nDate: ${e.date}\nBody: ${e.body.substring(0, 500)}\n---`
@@ -104,11 +105,21 @@ async function summarizeEmails(emails: any[]): Promise<any[]> {
 
     The current date and time is: ${currentDate}. Use this to determine if an event is already missed.
 
-    Return ONLY a raw JSON array. No markdown, no explanation, no wrapping.
-    If zero events are found, return exactly: []
+    TO-DOS (a second, separate list):
+    - A personal email that asks the recipient to DO something with NO meeting or session to attend and NO exact date/time slot
+      (e.g. "please send your documents", "reply with your availability", "complete your KYC", "pay the pending fee", "review the attached draft").
+    - Never both: if it has a fixed date/deadline or something to attend, it is an event above, not a to-do.
+    - The same mass-mail / promotional skip rules apply. Only real requests made to the recipient personally.
+    - title: short, starts with a verb, no dates ("Send Internship Documents", "Reply To Priya About Availability").
+    - date: when it should be done by if the email says roughly ("this week" → the coming Friday), else omit it.
+    - priority: "high" if someone is waiting on it or it involves money/academics/jobs, "low" if optional, else "medium".
+
+    Return ONLY raw JSON in this shape. No markdown, no explanation, no wrapping.
+    If nothing is found, return exactly: {"events": [], "todos": []}
 
     Schema:
-    [
+    {
+    "events": [
       {
         "emailIndex": number, // MUST match the EmailIndex of the source email
         "title": "EventType:Core Event Name",
@@ -119,7 +130,11 @@ async function summarizeEmails(emails: any[]): Promise<any[]> {
         "eventStatus": "pending" | "missed" | "cancelled" | "completed" | "rescheduled",
         "priority": "ultra-high" | "high" | "medium" | "low"
       }
+    ],
+    "todos": [
+      { "emailIndex": number, "title": string, "notes": "one line: what exactly to do", "date": "YYYY-MM-DD", "priority": "high" | "medium" | "low" }
     ]
+    }
 
     Emails:
     ${emailsContext}
@@ -129,17 +144,27 @@ async function summarizeEmails(emails: any[]): Promise<any[]> {
 
     try {
         logger.info(`Sending ${emails.length} emails to Gemini AI for extraction`);
-        const aiGenerateText = (await generateWithFallback(prompt, { json: true, timeoutMs: 45000 })) || "[]";
+        const aiGenerateText = (await generateWithFallback(prompt, { json: true, timeoutMs: 45000 })) || "{}";
 
-        const parsedEvents = JSON.parse(aiGenerateText.trim().replace(/^```json|```$/g, ''));
+        const parsed = JSON.parse(aiGenerateText.trim().replace(/^```json|```$/g, ''));
+        // older shape: a bare array of events
+        const parsedEvents = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.events) ? parsed.events : [];
+        const parsedTodos = !Array.isArray(parsed) && Array.isArray(parsed?.todos) ? parsed.todos : [];
 
-        if (!Array.isArray(parsedEvents)) {
-            logger.warn("AI returned non-array JSON structure");
-            return [];
-        }
+        const todos = parsedTodos.map((t: any) => {
+            const originalEmail = emails[t.emailIndex];
+            return {
+                title: t.title,
+                notes: t.notes || "",
+                date: t.date,
+                priority: t.priority,
+                senderEmail: originalEmail?.from || "Unknown",
+                emailUrl: originalEmail?.url || "",
+            };
+        });
 
         // Merge AI extracted data with your deterministic, uncompromised data
-        return parsedEvents.map(event => {
+        const events = parsedEvents.map((event: any) => {
             const originalEmail = emails[event.emailIndex];
 
             return {
@@ -158,6 +183,7 @@ async function summarizeEmails(emails: any[]): Promise<any[]> {
                 // You can add more mapping here if needed (e.g. emailDate)
             };
         });
+        return { events, todos };
 
     } catch (error) {
         logger.error("Error generating summary from Gemini", error);
@@ -165,11 +191,11 @@ async function summarizeEmails(emails: any[]): Promise<any[]> {
     }
 }
 
-async function dailyMailSummary(events: any[], day: Date, fingerprint = ""): Promise<string> {
+async function dailyMailSummary(events: any[], day: Date, fingerprint = "", todos: any[] = []): Promise<string> {
     try {
         const today = day;
 
-        if (!events || events.length === 0) {
+        if ((!events || events.length === 0) && todos.length === 0) {
             const free = "Nothing left on your plate today. Enjoy the free time!";
             await DailySummary.findOneAndUpdate(
                 { date: today },
@@ -179,11 +205,16 @@ async function dailyMailSummary(events: any[], day: Date, fingerprint = ""): Pro
             return free;
         }
 
-        const context = events.map(e =>
+        const context = (events || []).map(e =>
             `- ${e.title} (${e.priority} priority) at ${e.time || 'no time'}`
+        ).join('\n') || '(nothing on the calendar)';
+        // only the most important open to-dos (carried-over ones are already bumped up)
+        const top = todos.filter(t => ['ultra-high', 'high'].includes(t.effectivePriority)).slice(0, 3);
+        const todoContext = top.map(t =>
+            `- ${t.title} (${t.effectivePriority}${t.carriedDays ? `, carried over ${t.carriedDays} day${t.carriedDays > 1 ? 's' : ''}` : ''}${t.time ? `, reminder at ${t.time}` : ''})`
         ).join('\n');
 
-        const prompt = `You are Iris, a personal schedule assistant. Summarise what's still left of the user's day in ONE short casual sentence (20-30 words). Be friendly. Mention the most important task by its plain name (drop prefixes like "Form:" or "Event:").\n\nToday's remaining tasks:\n${context}`;
+        const prompt = `You are Iris, a personal schedule assistant. Summarise what's still left of the user's day in ONE or TWO short casual sentences (20-40 words). Be friendly. Mention the most important task by its plain name (drop prefixes like "Form:" or "Event:").${top.length ? ' Also nudge them about the top to-do(s) below, by name; say gently if one keeps getting carried over.' : ''}\n\nToday's remaining tasks:\n${context}${top.length ? `\n\nImportant open to-dos:\n${todoContext}` : ''}`;
 
         logger.info("Generating daily AI briefing");
         const summary = (await generateWithFallback(prompt, { fast: true, timeoutMs: 15000 }))?.trim() || "Have a great day!";

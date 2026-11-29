@@ -71,6 +71,7 @@
             <!-- Tabs -->
             <nav class="tabs" id="tabBar">
                 <button class="tab active" data-tab="upcoming">Upcoming</button>
+                <button class="tab" data-tab="todo">To-do <span class="trash-count hidden" id="todoCount">0</span></button>
                 <button class="tab" data-tab="past">Past</button>
                 <button class="tab" data-tab="all">All</button>
                 <button class="tab" data-tab="trash" id="trashTab">Trash <span class="trash-count hidden" id="trashCount">0</span></button>
@@ -107,6 +108,7 @@
                 <span class="day-sum" id="daySum"></span>
             </div>
             <div class="allday-row hidden" id="allDayRow"></div>
+            <div class="day-todos" id="dayTodos"></div>
             <div class="day-grid-wrap" id="dayGridWrap">
                 <div class="day-grid" id="dayGrid"></div>
             </div>
@@ -121,7 +123,7 @@
                     </button>
                     <div>
                         <div class="chat-title">Ask Iris</div>
-                        <div class="chat-sub">Changes go straight to your calendar</div>
+                        <div class="chat-sub">Changes go straight to your calendar and to-dos</div>
                     </div>
                 </div>
                 <div class="chat-head-right">
@@ -133,11 +135,12 @@
             </div>
             <div class="chat-log" id="chatLog">
                 <div class="chat-intro" id="chatIntro">
-                    <p>Tell me what to schedule, move or clear.</p>
+                    <p>Tell me what to schedule, move or clear, or what to remind you about.</p>
                 </div>
             </div>
             <div class="suggestions" id="suggestions">
                 <button class="suggestion">Block tomorrow 4 PM for 6 hours for office</button>
+                <button class="suggestion">Remind me to call mom at 6 PM</button>
                 <button class="suggestion">What's on Friday?</button>
                 <button class="suggestion">Sync my emails</button>
             </div>

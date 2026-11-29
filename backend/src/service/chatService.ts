@@ -3,6 +3,7 @@ import { Event, IEvent } from "../model/eventsSchema";
 import { generateEventHash } from "./hashingService";
 import { generateWithFallback } from "./aiService";
 import { triggerGoogleScript } from "./pipelineService";
+import { todosForChat, createTodo, updateTodo, setTodoActive, decorate, TODO_PRIORITIES, TodoView } from "./todoService";
 import { logger } from "../utils/logger";
 
 // ─── Types ─────────────────────────────────────────────────────────────
@@ -20,11 +21,14 @@ export interface ChatRequest {
 }
 
 export interface ChatResult {
-    action: "create" | "cancel" | "complete" | "reschedule" | "list" | "sync" | "clarify";
+    action: "create" | "cancel" | "complete" | "reschedule" | "list" | "sync" | "clarify"
+        | "add_todo" | "update_todo" | "complete_todo" | "remove_todo" | "restore_todo";
     reply: string;
     event?: any;
     events?: any[];       // list results, or every entry a cancel/complete touched
     conflicts?: { id: string; title: string; time: string }[];
+    todo?: any;           // the to-do / reminder a todo action touched
+    todos?: any[];        // every to-do it touched, or open to-dos for a list
     memo?: string;        // what was actually changed (ids + before/after), fed back as history
 }
 
@@ -128,6 +132,17 @@ export async function handleChatMessage(req: ChatRequest): Promise<ChatResult> {
             return `${e._id} | ${isoDay(e.date)} | ${span(e)} | ${e.title} | ${e.eventStatus} | ${e.priority} | added ${addedLabel((e as any).createdAt, timeZone)}${notes ? ` | notes: ${notes}` : ""}`;
         }).join("\n");
 
+    // To-dos & reminders (reminder = has a time). Open ones before today show on today ("carried").
+    const todoList: TodoView[] = await todosForChat(today);
+    const knownTodoIds = new Set(todoList.map(t => String(t._id)));
+    const todoContext = todoList.length === 0
+        ? "(no to-dos)"
+        : todoList.map(t => {
+            const day = t.carriedDays ? `${t.displayDay} (planned ${t.plannedDay}, carried ${t.carriedDays}d)` : t.displayDay;
+            const notes = (t.notes || "").replace(/\s+/g, " ").trim().slice(0, 120);
+            return `${t._id} | ${day} | ${t.time ? "reminder " + t.time : "no time"} | ${t.title} | ${t.done ? "done" : "open"} | ${t.effectivePriority}${t.prioritySetByUser ? " (set by user)" : ""}${notes ? ` | notes: ${notes}` : ""}`;
+        }).join("\n");
+
     const history = (req.history || []).slice(-6)
         .map(t => `${t.role === "user" ? "User" : "Iris"}: ${String(t.text).slice(0, 900)}`)
         .join("\n");
@@ -135,18 +150,24 @@ export async function handleChatMessage(req: ChatRequest): Promise<ChatResult> {
     // What "it" / "that" points at: the entries changed in the last Iris turn
     const lastIris = [...(req.history || [])].reverse().find(t => t.role === "iris" && /\[.*[0-9a-f]{24}.*\]/.test(t.text));
     const lastIds = lastIris ? [...new Set(String(lastIris.text).match(/[0-9a-f]{24}/g) || [])] : [];
-    const lastEntries = known.filter(e => lastIds.includes(String(e._id)));
+    const lastEntries = [
+        ...known.filter(e => lastIds.includes(String(e._id))).map(e => `${e._id} (${e.title})`),
+        ...todoList.filter(t => lastIds.includes(String(t._id))).map(t => `${t._id} (to-do: ${t.title})`)
+    ];
     const focus = lastEntries.length
-        ? `\nLast changed by you: ${lastEntries.map(e => `${e._id} (${e.title})`).join(", ")}. Use this ONLY when the new message has a pronoun ("it", "that", "this one") or is a correction and names no entry. If the message names an entry, use the entry it names. A new "block/add/create" request is always a new entry.\n`
+        ? `\nLast changed by you: ${lastEntries.join(", ")}. Use this ONLY when the new message has a pronoun ("it", "that", "this one") or is a correction and names no entry. If the message names an entry, use the entry it names. A new "block/add/create" request is always a new entry.\n`
         : "";
 
     const prompt = `
-You are Iris, a calendar assistant inside a macOS menubar app. Turn the user's message into exactly ONE action on their calendar.
+You are Iris, a calendar and to-do assistant inside a macOS menubar app. Turn the user's message into exactly ONE action on their calendar or to-do list.
 
 Current local date-time: ${nowLabel} (${timeZone}). Resolve "today", "tomorrow", "next Monday", "tonight" etc. against this.
 
 The user's calendar (id | date | start–end (duration) | title | status | priority | when it was added | notes):
 ${calendarContext}
+
+The user's to-dos and reminders (id | day it shows on | reminder time or "no time" | title | open/done | priority | notes). A reminder is just a to-do with a time. Open ones from earlier days carry over to today until ticked:
+${todoContext}
 
 ${history ? `Recent conversation — ONLY for resolving references like "that", "it", "make it 5 hours". Iris turns end with [what was changed: ids, before → after]. Judge the new message on its own; never repeat an earlier action just because it appears here:\n${history}\n` : ""}
 ${focus}Follow-ups and corrections:
@@ -165,6 +186,12 @@ Actions:
 - Questions like "anything new?", "what got added?", "what came in today?" are "list": answer from the "added" column (entries added recently), don't sync again.
 - The user may speak Hindi, Hinglish or other languages. Understand them; reply in the same language they used. If a message isn't about the calendar or is unclear, use "clarify" and ask in one short line.
 - "restore": bring back entries you deleted (ids from the [...] note). Set targetIds.
+- To-dos vs calendar: calendar entries take up time (meetings, classes, blocks, travel). "Remind me to …", "add … to my to-do / list", "I need to / have to / don't forget to …" are TO-DOS, not calendar entries.
+- "add_todo": a new to-do. Set "todo". With a time ("remind me to call mom at 6", "remind me in 2 hours") it's a reminder: set "time". Without one it's a plain to-do: leave "time" out. No day given → today. "every day" or repeats aren't supported: add the next one and say so.
+- "update_todo": change a to-do's title, day, time, notes or priority. Set targetIds (to-do ids) and only the changed fields in "todoChanges". "time": "" removes the reminder time. "Make X high priority" → todoChanges.priority "high".
+- "complete_todo": tick off to-dos ("done with X", "tick X", "I called mom"). Set targetIds. "Untick / not done yet" → update_todo with todoChanges.done false.
+- "remove_todo": delete to-dos. Set targetIds. "restore_todo": bring back to-dos you just removed.
+- For "list", include the open to-dos for that day when they fit the question ("what do I have to do today?" is mostly to-dos).
 - "clarify": the request is missing something you truly cannot assume (e.g. no time at all for a meeting), or matches several entries. Ask ONE short question in "reply".
 
 Think before answering (use the "reasoning" field, it is never shown to the user):
@@ -179,6 +206,8 @@ Rules:
 - "from 4PM to 10PM" → time "16:00", duration 360.
 - name: 1–4 words naming the activity, Title Case, no dates, no filler ("Office", "Gym", "Design Review").
 - priority: "medium" unless the user signals urgency (then "high") or it is clearly optional (then "low").
+- To-do priority: you judge it (deadlines, money, health, other people waiting → "high"; nice-to-have → "low"). Set "userPriority": true ONLY when the user explicitly states the priority themselves; then it never changes on its own. Carried-over to-dos already get bumped automatically, don't do it yourself.
+- To-do title: short and plain, starting with the verb ("Call Mom", "Pay Electricity Bill"), no dates or times in it.
 - targetIds / targetId MUST be ids copied exactly from the calendar above (or, for "restore", from the [...] note). Never invent ids.
 - reply: this is read aloud by a voice assistant, so write it the way a warm, friendly assistant would SAY it — chatty but not gushing.
   - 1 to 3 short sentences, about 15–45 words. Natural spoken flow with connectors like "first", "then", "after that", "and in the evening".
@@ -193,15 +222,17 @@ Rules:
 Return ONLY JSON in this shape (omit keys that do not apply):
 {
   "reasoning": string,
-  "action": "create" | "cancel" | "complete" | "reschedule" | "restore" | "list" | "sync" | "clarify",
+  "action": "create" | "cancel" | "complete" | "reschedule" | "restore" | "list" | "sync" | "clarify" | "add_todo" | "update_todo" | "complete_todo" | "remove_todo" | "restore_todo",
   "reply": string,
   "event": { "name": string, "description": string, "eventType": string, "date": "YYYY-MM-DD", "time": "HH:MM", "duration": number, "priority": string },
   "targetIds": [string],
   "targetId": string,
   "changes": { "date": "YYYY-MM-DD", "time": "HH:MM", "duration": number, "travelBefore": number, "travelAfter": number },
+  "todo": { "title": string, "notes": string, "date": "YYYY-MM-DD", "time": "HH:MM", "priority": "low" | "medium" | "high" | "ultra-high", "userPriority": boolean },
+  "todoChanges": { "title": string, "notes": string, "date": "YYYY-MM-DD", "time": "HH:MM" | "", "priority": string, "userPriority": boolean, "done": boolean },
   "listFrom": "YYYY-MM-DD",
   "listTo": "YYYY-MM-DD",
-  "also": [{ "action": "reschedule" | "cancel" | "complete" | "restore", "targetIds": [string], "changes": {...} }]
+  "also": [{ "action": "reschedule" | "cancel" | "complete" | "restore" | "add_todo" | "update_todo" | "complete_todo" | "remove_todo" | "restore_todo", "targetIds": [string], "changes": {...}, "todo": {...}, "todoChanges": {...} }]
 }
 
 User: ${req.message}
@@ -330,6 +361,57 @@ User: ${req.message}
                 }
             }
 
+            case "add_todo": {
+                const t = p.todo || {};
+                if (!t.title || !String(t.title).trim()) {
+                    return { action: "clarify", reply: "What should the to-do say?" };
+                }
+                const doc = await createTodo({
+                    title: String(t.title),
+                    notes: typeof t.notes === "string" ? t.notes : "",
+                    date: DATE_RE.test(t.date) ? t.date : today,
+                    time: TIME_RE.test(t.time) ? t.time : "",
+                    priority: TODO_PRIORITIES.includes(t.priority) ? t.priority : "medium",
+                    source: "chat",
+                }, timeZone, { prioritySetByUser: t.userPriority === true });
+                notes.push(`added to-do ${doc._id} "${doc.title}" on ${isoDay(doc.date)}${doc.time ? " at " + doc.time : ""}`);
+                const view = decorate(doc, today);
+                return { action: "add_todo", reply, todo: view, todos: [view] };
+            }
+
+            case "update_todo":
+            case "complete_todo":
+            case "remove_todo":
+            case "restore_todo": {
+                const ids: string[] = (Array.isArray(p.targetIds) ? p.targetIds : [p.targetId]).map(String)
+                    .filter((id: string) => action === "restore_todo" ? mongoose.isValidObjectId(id) : knownTodoIds.has(id));
+                if (ids.length === 0) {
+                    return { action: "clarify", reply: "Which to-do do you mean? I couldn't find it on your list." };
+                }
+                const touched: any[] = [];
+                for (const id of ids) {
+                    let doc;
+                    if (action === "remove_todo" || action === "restore_todo") {
+                        doc = await setTodoActive(id, action === "restore_todo");
+                        if (doc) notes.push(`${action === "remove_todo" ? "removed" : "restored"} to-do ${doc._id} "${doc.title}"`);
+                    } else {
+                        const c = action === "complete_todo" ? { done: true } : (p.todoChanges || p.changes || {});
+                        const before = todoList.find(t => String(t._id) === id);
+                        doc = await updateTodo(id, {
+                            title: c.title, notes: c.notes, date: c.date,
+                            time: c.time === "" ? "" : c.time,
+                            priority: c.priority, done: typeof c.done === "boolean" ? c.done : undefined,
+                        }, timeZone, c.userPriority === true || action === "complete_todo");
+                        if (doc) notes.push(action === "complete_todo"
+                            ? `ticked to-do ${doc._id} "${doc.title}"`
+                            : `changed to-do ${doc._id} "${doc.title}" from ${before ? `${before.plannedDay} ${before.time || "no time"} ${before.priority}${before.done ? " done" : ""}` : "?"} to ${isoDay(doc.date)} ${doc.time || "no time"} ${doc.priority}${doc.done ? " done" : ""}`);
+                    }
+                    if (doc) touched.push(decorate(doc, today));
+                }
+                if (!touched.length) return { action: "clarify", reply: "I couldn't find that to-do." };
+                return { action, reply, todo: touched[0], todos: touched } as ChatResult;
+            }
+
             case "list": {
                 const fromDay = DATE_RE.test(p.listFrom) ? p.listFrom : today;
                 const toDay = DATE_RE.test(p.listTo) ? p.listTo : fromDay;
@@ -337,7 +419,8 @@ User: ${req.message}
                     const d = isoDay(e.date);
                     return d >= fromDay && d <= toDay && e.eventStatus !== "cancelled";
                 });
-                return { action, reply, events };
+                const todos = todoList.filter(t => t.displayDay >= fromDay && t.displayDay <= toDay && !t.done);
+                return { action, reply, events, todos };
             }
 
             default:
@@ -349,7 +432,11 @@ User: ${req.message}
     // Follow-up steps in the same message, e.g. undo the last change and then apply the right one
     const extra = Array.isArray(parsed.also) ? parsed.also.slice(0, 5) : [];
     for (const step of extra) {
-        if (["cancel", "complete", "reschedule", "restore"].includes(step?.action)) await run(step.action, step);
+        if (["cancel", "complete", "reschedule", "restore", "add_todo", "update_todo", "complete_todo", "remove_todo", "restore_todo"].includes(step?.action)) {
+            const r = await run(step.action, step);
+            // surface to-dos changed in a follow-up step too
+            if (r.todos?.length && !result.todos?.length) { result.todos = r.todos; result.todo = r.todo; }
+        }
     }
     if (notes.length) result.memo = notes.join("; ");
     return result;

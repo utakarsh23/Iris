@@ -1,6 +1,7 @@
 import express, { Router } from "express";
 import { getWrapUp, capture, getBrief, undeleteEvent, speak, transcribe, getEventsInRange, chat, changeEvent, removeEvent, getUpcomingEvents, getEventsByDate, getPastEvents, getAllEvents, loadNewEvents, loadNewEventsWebhook, search, getDailySummary } from "../controller/eventController";
 import { getCalendarFeed } from "../controller/calendarController";
+import { getTodosInRange, getTodayTodos, addTodo, editTodo, removeTodo, restoreTodo, snooze } from "../controller/todoController";
 
 
 const router = Router();
@@ -25,5 +26,14 @@ router.post("/chat", chat);
 router.post("/speak", speak);
 router.post("/transcribe", express.raw({ type: "audio/*", limit: "10mb" }), transcribe);
 router.get("/calendar.ics", getCalendarFeed);
+
+// To-dos & reminders
+router.get("/todo/range", getTodosInRange);
+router.get("/todo/today", getTodayTodos);
+router.post("/todo", addTodo);
+router.put("/todo/:id", editTodo);
+router.put("/todo/:id/remove", removeTodo);
+router.put("/todo/:id/restore", restoreTodo);
+router.post("/todo/:id/snooze", snooze);
 
 export default router;

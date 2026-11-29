@@ -779,3 +779,158 @@ button { font-family: inherit; }
     user-select: text;
 }
 .voice-hint { margin-top: 10px; font-size: 11px; color: var(--text-3); }
+
+/* ========== TO-DOS & REMINDERS ========== */
+/* Same rows/panels as events: a round tick on the left, a bell + time chip for reminders */
+.todo-add {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 34px;
+    margin: 12px 0 2px;
+    padding: 0 6px 0 10px;
+    border-radius: 9px;
+    background: var(--panel);
+    border: 1px solid var(--line-2);
+    color: var(--text-3);
+}
+.todo-add:focus-within { border-color: #4a4a4d; }
+.todo-add input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    background: none;
+    border: none;
+    outline: none;
+    color: var(--text);
+    font: 400 12.5px 'Inter', sans-serif;
+}
+.todo-add input::placeholder { color: var(--text-3); }
+.todo-add .todo-time-in { width: 84px; }
+.todo-add.compact { margin: 0; height: 30px; }
+
+.todo-row {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line);
+    transition: background 0.15s ease;
+}
+.todo-row:last-child { border-bottom: none; }
+.todo-row:hover { background: var(--panel-2); }
+.todo-row.is-done .todo-main { opacity: 0.45; }
+.todo-row.is-done .todo-title { text-decoration: line-through; }
+.todo-row.flash { animation: todoFlash 1.2s var(--ease); }
+@keyframes todoFlash { 0% { background: color-mix(in srgb, var(--lime) 14%, var(--panel)); } 100% { background: transparent; } }
+
+.todo-check {
+    flex: 0 0 16px;
+    width: 16px;
+    height: 16px;
+    margin-top: 1px;
+    border-radius: 50%;
+    border: 1.5px solid var(--c, #4a4a4d);
+    background: none;
+    display: grid;
+    place-items: center;
+    color: transparent;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+.todo-check:hover { border-color: var(--lime); }
+.todo-check svg { width: 9px; height: 9px; }
+.todo-row.is-done .todo-check { background: var(--lime); border-color: var(--lime); color: var(--bg); }
+
+.todo-main { flex: 1; min-width: 0; }
+.todo-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.todo-title { font-size: 13px; font-weight: 500; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.todo-notes { margin-top: 2px; font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.todo-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+.todo-meta:empty { display: none; }
+.tag.carried { --c: var(--p-high); }
+.tag.remind { --c: var(--text); }
+.tag.remind svg { flex-shrink: 0; }
+.tag.remind.is-past { --c: var(--text-3); }
+.tag.snoozed { --c: var(--p-medium); }
+
+.todo-row .side .card-actions { opacity: 0; pointer-events: none; }
+.todo-row:hover .side .card-actions { opacity: 1; pointer-events: auto; }
+.todo-row:hover .prio-tag { opacity: 0; }
+.edit-btn {
+    width: 24px; height: 24px; display: grid; place-items: center;
+    border-radius: 6px; border: 1px solid var(--line-2); background: var(--panel-2);
+    color: var(--text-2); cursor: pointer; transition: all 0.12s ease;
+}
+.edit-btn:hover { color: var(--text); border-color: #45454a; }
+
+/* inline editor */
+.todo-edit { display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.todo-edit:last-child { border-bottom: none; }
+.todo-edit .row { display: flex; gap: 6px; }
+.todo-edit input, .todo-edit select, .todo-time-in {
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--line-2);
+    background: var(--panel);
+    color: var(--text);
+    font: 400 12px 'Inter', sans-serif;
+    outline: none;
+    color-scheme: dark;
+    min-width: 0;
+}
+.todo-edit input:focus, .todo-edit select:focus { border-color: #4a4a4d; }
+.todo-edit .t-title { width: 100%; font-size: 12.5px; }
+.todo-edit .t-date { flex: 1.3; }
+.todo-edit .t-time { flex: 1; }
+.todo-edit .t-prio { flex: 1; }
+.todo-edit .actions { display: flex; justify-content: flex-end; gap: 6px; }
+.mini-btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+.todo-time-in { height: 24px; padding: 0 6px; font-size: 11.5px; }
+.todo-bell {
+    width: 24px; height: 24px; flex-shrink: 0; display: grid; place-items: center;
+    border-radius: 6px; border: 1px solid transparent; background: none; color: var(--text-3); cursor: pointer;
+}
+.todo-bell:hover, .todo-bell.active { color: var(--text); border-color: var(--line-2); background: var(--panel-2); }
+
+/* calendar: the selected day's to-dos sit between the all-day strip and the hours */
+.day-todos { padding: 0 16px 8px; }
+.day-todos-box { border-radius: 10px; background: var(--panel); border: 1px solid var(--line); overflow: hidden; }
+.day-todos-list { max-height: 118px; overflow-y: auto; }
+.day-todos-list::-webkit-scrollbar { width: 4px; }
+.day-todos-list::-webkit-scrollbar-thumb { background: #2a2a2c; border-radius: 4px; }
+.day-todos .todo-row { padding: 7px 10px; }
+.day-todos .todo-add.compact { border: none; border-top: 1px solid var(--line); border-radius: 0; background: none; }
+.day-todos .todo-add.compact:only-child { border-top: none; }
+.day-todos-head { display: flex; justify-content: space-between; padding: 0 2px 5px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.3px; text-transform: uppercase; color: var(--text-3); }
+
+/* reminders on the day grid: a thin marker at their time, never covering events */
+.cal-remind {
+    position: absolute;
+    right: 0;
+    z-index: 3;
+    height: 18px;
+    max-width: 46%;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 7px;
+    border-radius: 9px;
+    background: var(--bg);
+    border: 1px solid var(--line-2);
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--text-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transform: translateY(-9px);
+    pointer-events: auto;
+}
+.cal-remind.is-done { opacity: 0.45; text-decoration: line-through; }
+.cal-remind svg { flex-shrink: 0; }
+
+/* week strip: hollow dot = open to-dos that day */
+.wday .wd-dots span.todo-dot { background: none; border: 1px solid var(--text-3); width: 5px; height: 5px; margin-top: -0.5px; }
+.wday.selected .wd-dots span.todo-dot { border-color: var(--bg); background: none; }

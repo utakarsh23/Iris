@@ -1,6 +1,8 @@
 import { summarizeEmails } from "./aiService";
 import { fetchRecentEmails } from "./mailService";
 import { saveEvents } from "./eventService";
+import { saveEmailTodos } from "./todoService";
+import config from "../config";
 import { Mail } from "../model/emailsSchema";
 import { generateMailHash } from "../service/hashingService"
 
@@ -13,10 +15,11 @@ async function processEmails() {
         const emails = await fetchRecentEmails();
         logger.info(`Fetched ${emails.length} emails from IMAP`);
 
-        const events = await summarizeEmails(emails);
-        logger.info(`Extracted ${events.length} actionable events via AI`);
+        const { events, todos } = await summarizeEmails(emails);
+        logger.info(`Extracted ${events.length} actionable events and ${todos.length} to-dos via AI`);
 
         await saveEvents(events);
+        await saveEmailTodos(todos, config.defaultTimeZone);
         logger.info("Successfully persisted extracted events to database");
         return events;
     } catch (error) {
@@ -53,16 +56,18 @@ async function processWebhookEmails(emails: any[]) {
 
         // AI extraction — if this fails, nothing gets saved to DB
         let events: any[];
+        let todos: any[];
         try {
-            events = await summarizeEmails(nonExistingMails);
+            ({ events, todos } = await summarizeEmails(nonExistingMails));
         } catch (aiError) {
             logger.error("AI extraction failed. Skipping DB persistence so emails can be retried.", aiError);
             throw aiError;
         }
 
-        logger.info(`Extracted ${events.length} actionable events via AI`);
+        logger.info(`Extracted ${events.length} actionable events and ${todos.length} to-dos via AI`);
 
         await saveEvents(events);
+        await saveEmailTodos(todos, config.defaultTimeZone);
         logger.info("Successfully persisted webhook events to database");
 
         // Mark these emails as processed in the DB so we skip them next time
