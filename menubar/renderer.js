@@ -865,9 +865,9 @@ document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         chatInput.focus();
-    } else if (e.key === 'Escape' && chatSheet.classList.contains('open')) {
-        if (recorder && recorder.state === 'recording') { stopRecording(); return; }
-        closeChat();
+    } else if (e.key === 'Escape') {
+        if (voice.active) exitVoiceMode();          // ring → chat transcript
+        else if (chatSheet.classList.contains('open')) closeChat();
     }
 });
 
@@ -966,7 +966,7 @@ async function sendChat(fromVoice = false) {
         if (!res.ok) throw new Error(data.message || 'Request failed');
 
         body.innerHTML = `<div class="msg-text">${escapeHtml(data.reply)}</div>${receipt(data)}`;
-        if (fromVoice || speakAlways) speakReply(data.reply, pending);
+        voiceReply(data.reply, fromVoice, pending);
         chatHistory.push({ role: 'user', text: message }, { role: 'iris', text: data.reply });
         chatHistory = chatHistory.slice(-8);
 
@@ -1005,44 +1005,171 @@ async function sendChat(fromVoice = false) {
         console.error('Chat failed:', err);
         pending.classList.add('error');
         body.innerHTML = `<div class="msg-text">${escapeHtml(err.message || "Couldn't reach Iris.")} Is the backend running?</div>`;
+        if (voice.active) voiceError(`${err.message || "Couldn't reach Iris."} Is the backend running?`);
     } finally {
         chatBusy = false;
         composer.classList.remove('busy');
         sendBtn.disabled = false;
         chatLog.scrollTop = chatLog.scrollHeight;
-        chatInput.focus();
+        if (!voice.active) chatInput.focus();
     }
 }
 
-// ========== VOICE (ElevenLabs speech-to-text via backend) ==========
-const micBtn = $('micBtn');
-const micBars = micBtn.querySelectorAll('.mic-bars i');
-const MAX_RECORDING_MS = 30000;
-let recorder = null;
-let recordStream = null;
-let audioCtx = null;
-let levelFrame = null;
-let recordTimer = null;
-const defaultPlaceholder = chatInput.placeholder;
+// ========== VOICE MODE ==========
+// Mic → full-window Iris ring that follows your voice → pause (or tap the ring) to send →
+// Iris answers out loud and the ring follows its voice → Back/Esc shows the chat transcript.
+// Speech-to-text and text-to-speech both go through the backend (ElevenLabs).
 
-micBtn.addEventListener('click', () => {
-    if (recorder && recorder.state === 'recording') {
-        stopRecording();
-    } else {
-        startRecording();
-    }
+const micBtn = $('micBtn');
+const voiceMode = $('voiceMode');
+const voiceStage = $('voiceStage');
+const voiceCanvas = $('voiceCanvas');
+const RING_SIZE = 300;
+const ringCtx = IrisRing.setup(voiceCanvas, RING_SIZE);
+const voiceLabel = $('voiceLabel');
+const voiceCaption = $('voiceCaption');
+const voiceHint = $('voiceHint');
+const speakToggle = $('speakToggle');
+
+const MAX_RECORDING_MS = 30000;
+const SILENCE_MS = 1400;       // pause this long after speaking → send
+const SPEECH_LEVEL = 0.12;     // level that counts as "talking"
+const MIN_SPEECH_MS = 300;     // ignore coughs / clicks
+
+const voice = {
+    active: false,
+    phase: 'idle',            // idle | listening | transcribing | thinking | speaking
+    level: 0,                 // smoothed 0..1 driving the ring
+    angle: 0,
+    frame: null,
+    ctx: null,
+    analyser: null,
+    recorder: null,
+    stream: null,
+    chunks: [],
+    cancelled: false,
+    heardMs: 0,
+    quietSince: 0,
+    maxTimer: null
+};
+
+let speakAlways = localStorage.getItem('irisSpeakAlways') === '1';
+let currentAudio = null;
+let speakingMsg = null;
+
+// ---------- entering / leaving ----------
+micBtn.addEventListener('click', () => enterVoiceMode());
+$('voiceBack').addEventListener('click', () => exitVoiceMode());
+voiceStage.addEventListener('click', () => {
+    if (voice.phase === 'listening') finishListening();
+    else if (voice.phase === 'idle') startListening();
+    else if (voice.phase === 'speaking') { stopSpeaking(); setPhase('idle'); }
 });
 
-function voiceError(text) {
-    openChat();
-    const intro = $('chatIntro');
-    if (intro) intro.remove();
-    const el = appendIris(`<div class="msg-text">${escapeHtml(text)}</div>`);
-    el.classList.add('error');
+async function enterVoiceMode() {
+    if (chatBusy) return;
+    voice.active = true;
+    voiceMode.classList.add('open');
+    voiceMode.setAttribute('aria-hidden', 'false');
+    voiceCaption.textContent = '';
+    startRingLoop();
+    await startListening();
 }
 
-async function startRecording() {
-    if (chatBusy) return;
+/** Back / Esc: leave the ring and show the conversation. Anything already said still gets sent. */
+function exitVoiceMode() {
+    if (!voice.active) return;
+    if (voice.phase === 'listening') {
+        voice.heardMs >= MIN_SPEECH_MS ? finishListening() : cancelListening();
+    }
+    voice.active = false;
+    voiceMode.classList.remove('open');
+    voiceMode.setAttribute('aria-hidden', 'true');
+    stopRingLoop();
+    openChat();
+}
+
+function setPhase(phase, caption) {
+    voice.phase = phase;
+    voiceMode.dataset.phase = phase;
+    const copy = {
+        idle: ['Tap the ring to talk', 'Press Esc to see the chat'],
+        listening: ['Listening…', 'Pause or tap the ring to send'],
+        transcribing: ['Got it', ''],
+        thinking: ['Working on it…', ''],
+        speaking: ['Iris', 'Tap the ring to skip']
+    }[phase];
+    voiceLabel.textContent = copy[0];
+    voiceHint.textContent = copy[1];
+    if (caption !== undefined) voiceCaption.textContent = caption;
+    micBtn.classList.toggle('recording', phase === 'listening');
+}
+
+function voiceError(text) {
+    if (voice.active) {
+        setPhase('idle', text);
+        voiceLabel.textContent = 'Something went wrong';
+    } else {
+        openChat();
+        const intro = $('chatIntro');
+        if (intro) intro.remove();
+        appendIris(`<div class="msg-text">${escapeHtml(text)}</div>`).classList.add('error');
+    }
+}
+
+// ---------- ring animation (one loop drives both listening and speaking) ----------
+function audioCtx() {
+    if (!voice.ctx || voice.ctx.state === 'closed') voice.ctx = new AudioContext();
+    if (voice.ctx.state === 'suspended') voice.ctx.resume();
+    return voice.ctx;
+}
+
+function readLevel() {
+    if (!voice.analyser) return 0;
+    const buf = new Uint8Array(voice.analyser.fftSize);
+    voice.analyser.getByteTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) {
+        const v = (buf[i] - 128) / 128;
+        sum += v * v;
+    }
+    // RMS of speech is small; stretch it into a lively 0..1
+    return Math.min(1, Math.sqrt(sum / buf.length) * 5);
+}
+
+function startRingLoop() {
+    let last = performance.now();
+    const tick = (now) => {
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        const live = voice.phase === 'listening' || voice.phase === 'speaking';
+        let target = live ? readLevel() : 0;
+        if (voice.phase === 'transcribing' || voice.phase === 'thinking') {
+            target = 0.18 + 0.1 * Math.sin(now / 260); // calm breathing while waiting
+        }
+        // fast attack, slower release, so it swells with words and eases off between them
+        const k = target > voice.level ? 18 : 6;
+        voice.level += (target - voice.level) * Math.min(1, dt * k);
+
+        if (voice.phase === 'listening') trackSilence(target, dt, now);
+
+        // ribbons flow on their own clock; loudness makes them swell, ripple and speed up
+        voice.angle += dt * (0.6 + voice.level * 1.6);
+        IrisRing.draw(ringCtx, RING_SIZE, voice.angle, voice.level);
+
+        voice.frame = requestAnimationFrame(tick);
+    };
+    cancelAnimationFrame(voice.frame);
+    voice.frame = requestAnimationFrame(tick);
+}
+
+function stopRingLoop() {
+    cancelAnimationFrame(voice.frame);
+    voice.frame = null;
+}
+
+// ---------- listening ----------
+async function startListening() {
     stopSpeaking();
     const allowed = await ipcRenderer.invoke('request-mic').catch(() => false);
     if (!allowed) {
@@ -1051,66 +1178,69 @@ async function startRecording() {
     }
 
     try {
-        recordStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        voice.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     } catch (err) {
         console.error('getUserMedia failed:', err);
         voiceError("Couldn't open the microphone.");
         return;
     }
+    if (!voice.active) { voice.stream.getTracks().forEach(t => t.stop()); return; }
+
+    const ctx = audioCtx();
+    voice.analyser = ctx.createAnalyser();
+    voice.analyser.fftSize = 512;
+    ctx.createMediaStreamSource(voice.stream).connect(voice.analyser);
 
     const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-    const chunks = [];
-    recorder = new MediaRecorder(recordStream, { mimeType });
-    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    recorder.onstop = () => uploadRecording(new Blob(chunks, { type: 'audio/webm' }));
-    recorder.start();
-
-    micBtn.classList.add('recording');
-    micBtn.title = 'Stop and send';
-    composer.classList.add('listening');
-    chatInput.value = '';
-    chatInput.placeholder = 'Listening… click the mic to stop';
-    showLevels(recordStream);
-    recordTimer = setTimeout(stopRecording, MAX_RECORDING_MS);
-}
-
-function stopRecording() {
-    clearTimeout(recordTimer);
-    if (recorder && recorder.state === 'recording') recorder.stop();
-    if (recordStream) recordStream.getTracks().forEach(t => t.stop());
-    cancelAnimationFrame(levelFrame);
-    if (audioCtx) { audioCtx.close(); audioCtx = null; }
-    micBtn.classList.remove('recording');
-    micBtn.title = 'Speak a command';
-    composer.classList.remove('listening');
-}
-
-/** Animate the four bars from the live mic level */
-function showLevels(stream) {
-    audioCtx = new AudioContext();
-    const analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 64;
-    audioCtx.createMediaStreamSource(stream).connect(analyser);
-    const data = new Uint8Array(analyser.frequencyBinCount);
-    const tick = () => {
-        analyser.getByteFrequencyData(data);
-        micBars.forEach((bar, i) => {
-            const v = data[2 + i * 3] / 255;
-            bar.style.height = `${4 + v * 10}px`;
-        });
-        levelFrame = requestAnimationFrame(tick);
+    voice.chunks = [];
+    voice.cancelled = false;
+    voice.heardMs = 0;
+    voice.quietSince = 0;
+    voice.recorder = new MediaRecorder(voice.stream, { mimeType });
+    voice.recorder.ondataavailable = (e) => { if (e.data.size) voice.chunks.push(e.data); };
+    voice.recorder.onstop = () => {
+        const blob = new Blob(voice.chunks, { type: 'audio/webm' });
+        if (!voice.cancelled) uploadRecording(blob);
     };
-    tick();
+    voice.recorder.start();
+    voice.maxTimer = setTimeout(finishListening, MAX_RECORDING_MS);
+    setPhase('listening', '');
+}
+
+function trackSilence(level, dt, now) {
+    if (level > SPEECH_LEVEL) {
+        voice.heardMs += dt * 1000;
+        voice.quietSince = 0;
+    } else if (voice.heardMs >= MIN_SPEECH_MS) {
+        if (!voice.quietSince) voice.quietSince = now;
+        else if (now - voice.quietSince > SILENCE_MS) finishListening();
+    }
+}
+
+function releaseMic() {
+    clearTimeout(voice.maxTimer);
+    if (voice.stream) voice.stream.getTracks().forEach(t => t.stop());
+    voice.stream = null;
+    voice.analyser = null;
+}
+
+function finishListening() {
+    if (!voice.recorder || voice.recorder.state !== 'recording') return;
+    if (voice.heardMs < MIN_SPEECH_MS) return cancelListening(true);
+    setPhase('transcribing');
+    voice.recorder.stop();
+    releaseMic();
+}
+
+function cancelListening(stayOpen = false) {
+    voice.cancelled = true;
+    if (voice.recorder && voice.recorder.state === 'recording') voice.recorder.stop();
+    releaseMic();
+    micBtn.classList.remove('recording');
+    if (stayOpen && voice.active) setPhase('idle', "I didn't hear anything.");
 }
 
 async function uploadRecording(blob) {
-    if (blob.size < 2000) {
-        chatInput.placeholder = defaultPlaceholder;
-        return; // too short to be speech
-    }
-    micBtn.classList.add('working');
-    chatInput.placeholder = 'Transcribing…';
-
     try {
         const res = await fetch(`${API_BASE}/transcribe`, {
             method: 'POST',
@@ -1122,28 +1252,26 @@ async function uploadRecording(blob) {
 
         const text = (data.text || '').trim();
         if (!text) {
-            chatInput.placeholder = "Didn't catch that. Try again?";
-            setTimeout(() => { chatInput.placeholder = defaultPlaceholder; }, 2500);
+            if (voice.active) setPhase('idle', "Didn't catch that. Tap the ring to try again.");
             return;
         }
-        chatInput.placeholder = defaultPlaceholder;
+        if (voice.active) setPhase('thinking', `“${text}”`);
         chatInput.value = text;
         sendChat(true);
     } catch (err) {
         console.error('Transcription failed:', err);
-        chatInput.placeholder = defaultPlaceholder;
         voiceError(`${err.message}. Is the backend deployed with ELEVENLABS_API_KEY set?`);
-    } finally {
-        micBtn.classList.remove('working');
     }
 }
 
-// ========== SPOKEN REPLIES (ElevenLabs text-to-speech via backend) ==========
-const speakToggle = $('speakToggle');
-let speakAlways = localStorage.getItem('irisSpeakAlways') === '1';
-let currentAudio = null;
-let speakingMsg = null;
+/** Called by sendChat when the reply arrives */
+function voiceReply(text, fromVoice, msgEl) {
+    if (voice.active) voiceCaption.textContent = text;
+    if (fromVoice || speakAlways) speakReply(text, msgEl);
+    else if (voice.active) setPhase('idle');
+}
 
+// ---------- speaking ----------
 function syncSpeakToggle() {
     speakToggle.setAttribute('aria-pressed', String(speakAlways));
     speakToggle.title = speakAlways ? 'Reading all replies aloud (click to turn off)' : 'Read replies aloud (voice commands are always read)';
@@ -1163,6 +1291,7 @@ function stopSpeaking() {
         URL.revokeObjectURL(currentAudio.src);
         currentAudio = null;
     }
+    if (voice.phase === 'speaking') voice.analyser = null;
     if (speakingMsg) { speakingMsg.classList.remove('speaking'); speakingMsg = null; }
 }
 
@@ -1184,13 +1313,29 @@ async function speakReply(text, msgEl) {
         currentAudio = audio;
         speakingMsg = msgEl;
         msgEl && msgEl.classList.add('speaking');
-        audio.onended = () => { if (currentAudio === audio) stopSpeaking(); };
+
+        // Route playback through an analyser so the ring follows Iris's voice
+        const ctx = audioCtx();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 512;
+        const src = ctx.createMediaElementSource(audio);
+        src.connect(analyser);
+        analyser.connect(ctx.destination);
+        voice.analyser = analyser;
+        if (voice.active) setPhase('speaking');
+
+        audio.onended = () => {
+            if (currentAudio !== audio) return;
+            stopSpeaking();
+            if (voice.active) setPhase('idle');
+        };
         await audio.play();
     } catch (err) {
-        // Speech is a nice-to-have: log it, keep the text reply
+        // Speech is a nice-to-have: keep the text reply
         console.error('Speak failed:', err);
         if (msgEl) msgEl.title = `Couldn't read aloud: ${err.message}`;
         stopSpeaking();
+        if (voice.active) setPhase('idle');
     }
 }
 

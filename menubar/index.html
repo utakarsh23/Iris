@@ -143,15 +143,33 @@
             </div>
         </section>
 
+        <!-- ===== VOICE MODE (full window) ===== -->
+        <section class="voice-mode" id="voiceMode" aria-hidden="true" data-phase="idle">
+            <div class="voice-top">
+                <button class="pill-btn" id="voiceBack" aria-label="Back to chat">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg>
+                    Back
+                </button>
+                <kbd class="kbd">Esc</kbd>
+            </div>
+            <button class="voice-stage" id="voiceStage" aria-label="Talk to Iris">
+                <canvas class="voice-canvas" id="voiceCanvas" aria-hidden="true"></canvas>
+            </button>
+            <div class="voice-text">
+                <div class="voice-label" id="voiceLabel">Listening…</div>
+                <div class="voice-caption" id="voiceCaption"></div>
+            </div>
+            <div class="voice-hint" id="voiceHint">Pause or tap the ring to send</div>
+        </section>
+
         <!-- Composer dock -->
         <footer class="dock">
             <form class="composer" id="composer" autocomplete="off">
-                <svg class="composer-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                <img class="composer-ring" src="assets/source.png" alt="" aria-hidden="true">
                 <input id="chatInput" type="text" placeholder="Ask Iris to schedule, move or clear…" spellcheck="false" maxlength="500" aria-label="Ask Iris">
                 <kbd class="kbd" id="kbdHint">⌘K</kbd>
                 <button type="button" class="mic-btn" id="micBtn" title="Speak a command" aria-label="Speak a command">
                     <svg class="mic-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5"/></svg>
-                    <span class="mic-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
                 </button>
                 <button type="submit" class="send-btn" id="sendBtn" aria-label="Send">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
@@ -167,6 +185,7 @@
         </footer>
     </div>
 
+    <script src="irisRing.js"></script>
     <script src="renderer.js"></script>
 </body>
 </html>
