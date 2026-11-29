@@ -35,6 +35,16 @@ const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 // ─── Helpers ───────────────────────────────────────────────────────────
 
+/** "today 18:41" / "2026-11-27" — when an entry was added, in the user's zone */
+function addedLabel(createdAt: Date | undefined, tz: string): string {
+    if (!createdAt) return "unknown";
+    const fmt = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+    const day = fmt(new Date(createdAt));
+    if (day !== fmt(new Date())) return day;
+    const time = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit" }).format(new Date(createdAt));
+    return `today ${time}`;
+}
+
 function isoDay(d: Date): string {
     return new Date(d).toISOString().slice(0, 10);
 }
@@ -105,7 +115,7 @@ export async function handleChatMessage(req: ChatRequest): Promise<ChatResult> {
     const calendarContext = known.length === 0
         ? "(calendar is empty)"
         : known.map(e =>
-            `${e._id} | ${isoDay(e.date)} | ${e.time === "00:00" ? "all-day" : e.time} | ${e.duration || 60}min | ${e.title} | ${e.eventStatus} | ${e.priority}`
+            `${e._id} | ${isoDay(e.date)} | ${e.time === "00:00" ? "all-day" : e.time} | ${e.duration || 60}min | ${e.title} | ${e.eventStatus} | ${e.priority} | added ${addedLabel((e as any).createdAt, timeZone)}`
         ).join("\n");
 
     const history = (req.history || []).slice(-6)
@@ -117,17 +127,19 @@ You are Iris, a calendar assistant inside a macOS menubar app. Turn the user's m
 
 Current local date-time: ${nowLabel} (${timeZone}). Resolve "today", "tomorrow", "next Monday", "tonight" etc. against this.
 
-The user's calendar (id | date | time | duration | title | status | priority):
+The user's calendar (id | date | time | duration | title | status | priority | when it was added):
 ${calendarContext}
 
-${history ? `Recent conversation (for follow-ups like "make it 5 hours" or "move that to Friday"):\n${history}\n` : ""}
+${history ? `Recent conversation — ONLY for resolving references like "that", "it", "make it 5 hours". Judge the new message on its own; never repeat an earlier action just because it appears here:\n${history}\n` : ""}
 Actions:
 - "create": add a new entry. Blocking time ("block my calendar", "I'm busy", "hold 2 hours for gym") → eventType "BLOCK". Meetings, exams, interviews etc. use the matching type.
 - "cancel": delete / remove / cancel / clear / trash existing entries (they disappear from the calendar). Set targetIds (one or many, e.g. "clear tomorrow evening" → every matching entry).
 - "complete": mark existing entries done. Set targetIds (one or many).
 - "reschedule": change date/time/duration of an existing entry. Set targetId and only the fields that change in "changes".
 - "list": the user asks what's on their calendar. Answer in "reply" from the calendar above; set listFrom/listTo.
-- "sync": the user asks to sync, refresh, fetch or check new emails / mail. Reply that you're pulling in new emails.
+- "sync": ONLY when the user explicitly asks to sync / fetch / check / refresh their email or inbox right now. Reply briefly that you're checking (the app reports what turned up afterwards).
+- Questions like "anything new?", "what got added?", "what came in today?" are "list": answer from the "added" column (entries added recently), don't sync again.
+- The user may speak Hindi, Hinglish or other languages. Understand them; reply in the same language they used. If a message isn't about the calendar or is unclear, use "clarify" and ask in one short line.
 - "clarify": the request is missing something you truly cannot assume (e.g. no time at all for a meeting), or matches several entries. Ask ONE short question in "reply".
 
 Rules:

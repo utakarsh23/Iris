@@ -1049,11 +1049,7 @@ async function sendChat(fromVoice = false) {
         if (['create', 'cancel', 'complete', 'reschedule'].includes(data.action)) {
             refreshCurrent();
         }
-        if (data.action === 'sync') {
-            // same as the Sync button: give Apps Script a moment to deliver, then refresh
-            fetchMailsBtn.classList.add('loading');
-            setTimeout(() => { refreshCurrent(); fetchMailsBtn.classList.remove('loading'); }, 6000);
-        }
+        if (data.action === 'sync') reportSyncResults(fromVoice);
     } catch (err) {
         console.error('Chat failed:', err);
         pending.classList.add('error');
@@ -1066,6 +1062,36 @@ async function sendChat(fromVoice = false) {
         chatLog.scrollTop = chatLog.scrollHeight;
         if (!voice.active) chatInput.focus();
     }
+}
+
+// ========== SYNC REPORT ==========
+// Gmail sync is asynchronous (Apps Script posts new mail to the backend a few seconds later),
+// so after asking for it, look for entries created since then and tell the user what arrived.
+async function reportSyncResults(fromVoice) {
+    const startedAt = Date.now() - 5000; // small allowance for clock differences
+    fetchMailsBtn.classList.add('loading');
+    let found = [];
+    for (const wait of [8000, 12000]) {
+        await new Promise(r => setTimeout(r, wait));
+        try {
+            const res = await fetch(`${API_BASE}/upcoming`);
+            const data = await res.json();
+            found = (data.events || []).filter(e => e.createdAt && new Date(e.createdAt).getTime() >= startedAt && e.source !== 'chat');
+            if (found.length) break;
+        } catch { /* offline: report nothing new */ }
+    }
+    fetchMailsBtn.classList.remove('loading');
+    refreshCurrent();
+
+    const names = found.slice(0, 3).map(cleanTitleOf);
+    const text = found.length === 0
+        ? 'All caught up. Nothing new came in from your inbox.'
+        : `Found ${found.length} new ${found.length === 1 ? 'thing' : 'things'}: ${names.join(', ')}${found.length > 3 ? ' and a few more' : ''}.`;
+    const msg = appendIris(`<div class="msg-text">${escapeHtml(text)}</div>`);
+    chatHistory.push({ role: 'iris', text });
+    if (voice.active) voiceCaption.textContent = text;
+    // don't talk over you if you've already started saying something else
+    if ((fromVoice || speakAlways) && !['listening', 'transcribing', 'thinking'].includes(voice.phase)) speakReply(text, msg);
 }
 
 // ========== VOICE MODE ==========
