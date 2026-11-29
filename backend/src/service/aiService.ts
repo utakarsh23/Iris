@@ -7,18 +7,21 @@ import { logger } from "../utils/logger";
 
 const genAI = new GoogleGenerativeAI(config.geminiApiKey);
 
+type ThinkLevel = "minimal" | "low" | "medium";
+
 /** Thinking settings differ by generation: 2.5 takes a budget, 3.x takes a level, aliases take neither */
-function thinkingFor(model: string, fast: boolean): any {
-    if (!fast) return undefined;
+function thinkingFor(model: string, level?: ThinkLevel): any {
+    if (!level) return undefined;
     if (/-latest$/.test(model)) return undefined;
-    if (/^gemini-2\.5/.test(model)) return { thinkingBudget: 0 };
-    return { thinkingLevel: "minimal" };
+    if (/^gemini-2\.5/.test(model)) return { thinkingBudget: { minimal: 0, low: 1024, medium: 4096 }[level] };
+    return { thinkingLevel: level };
 }
 
 interface GenerateOptions {
     json?: boolean;
     temperature?: number;
-    fast?: boolean;       // minimal thinking: for chat replies
+    fast?: boolean;       // minimal thinking: for quick phrasing jobs
+    thinking?: ThinkLevel; // overrides `fast` when set
     timeoutMs?: number;   // per model attempt
 }
 
@@ -30,14 +33,15 @@ interface GenerateOptions {
 async function generateWithFallback(prompt: string | any[], opts: GenerateOptions = {}): Promise<string> {
     // `prompt` may be plain text or an array of parts (e.g. audio + instruction)
     const parts = typeof prompt === "string" ? [{ text: prompt }] : prompt;
-    const { json = false, temperature, fast = false, timeoutMs = 30000 } = opts;
+    const { json = false, temperature, fast = false, thinking, timeoutMs = 30000 } = opts;
+    const level: ThinkLevel | undefined = thinking || (fast ? "minimal" : undefined);
     let lastError: any;
     for (const name of config.geminiModels) {
         const generationConfig: any = {};
         if (json) generationConfig.responseMimeType = "application/json";
         if (temperature !== undefined) generationConfig.temperature = temperature;
-        const thinking = thinkingFor(name, fast);
-        if (thinking) generationConfig.thinkingConfig = thinking;
+        const thinkingConfig = thinkingFor(name, level);
+        if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
 
         const started = Date.now();
         try {

@@ -112,11 +112,18 @@ export async function handleChatMessage(req: ChatRequest): Promise<ChatResult> {
     const known = await Event.find({ isActive: true, date: { $gte: from, $lte: to } }).sort({ date: 1, time: 1 });
     const knownIds = new Set(known.map(e => String(e._id)));
 
+    const hhmm = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+    const span = (e: IEvent) => {
+        if (!e.time || e.time === "00:00") return "all-day";
+        const start = toMinutes(e.time), dur = e.duration || 60;
+        return `${e.time}–${hhmm(start + dur)} (${dur}min)`;
+    };
     const calendarContext = known.length === 0
         ? "(calendar is empty)"
-        : known.map(e =>
-            `${e._id} | ${isoDay(e.date)} | ${e.time === "00:00" ? "all-day" : e.time} | ${e.duration || 60}min | ${e.title} | ${e.eventStatus} | ${e.priority} | added ${addedLabel((e as any).createdAt, timeZone)}`
-        ).join("\n");
+        : known.map(e => {
+            const notes = (e.description || "").replace(/\s+/g, " ").trim().slice(0, 180);
+            return `${e._id} | ${isoDay(e.date)} | ${span(e)} | ${e.title} | ${e.eventStatus} | ${e.priority} | added ${addedLabel((e as any).createdAt, timeZone)}${notes ? ` | notes: ${notes}` : ""}`;
+        }).join("\n");
 
     const history = (req.history || []).slice(-6)
         .map(t => `${t.role === "user" ? "User" : "Iris"}: ${String(t.text).slice(0, 400)}`)
@@ -127,7 +134,7 @@ You are Iris, a calendar assistant inside a macOS menubar app. Turn the user's m
 
 Current local date-time: ${nowLabel} (${timeZone}). Resolve "today", "tomorrow", "next Monday", "tonight" etc. against this.
 
-The user's calendar (id | date | time | duration | title | status | priority | when it was added):
+The user's calendar (id | date | start–end (duration) | title | status | priority | when it was added | notes):
 ${calendarContext}
 
 ${history ? `Recent conversation — ONLY for resolving references like "that", "it", "make it 5 hours". Judge the new message on its own; never repeat an earlier action just because it appears here:\n${history}\n` : ""}
@@ -141,6 +148,12 @@ Actions:
 - Questions like "anything new?", "what got added?", "what came in today?" are "list": answer from the "added" column (entries added recently), don't sync again.
 - The user may speak Hindi, Hinglish or other languages. Understand them; reply in the same language they used. If a message isn't about the calendar or is unclear, use "clarify" and ask in one short line.
 - "clarify": the request is missing something you truly cannot assume (e.g. no time at all for a meeting), or matches several entries. Ask ONE short question in "reply".
+
+Think before answering (use the "reasoning" field, it is never shown to the user):
+- Find the exact entries involved and read their start, END and notes. An entry's end is start + duration: a flight "05:30–07:25" departs 05:30 and LANDS 07:25. "When does X end/land/finish" → the end time; "when does it start/leave" → the start.
+- Relative times are anchored to other entries: "right after my flight lands" → start at that flight's end time; "before the meeting" → end at the meeting's start; "an hour after class" → class end + 60.
+- If the user gives a new length ("make it 45 minutes") and an anchor, set BOTH time and duration. "7:25 to 8:10" → time "07:25", duration 45.
+- Do the minute arithmetic explicitly, then double-check the result against the calendar before writing the reply. The reply must state the same times you put in the JSON.
 
 Rules:
 - Times are 24h "HH:MM" local. "4PM" → "16:00". Duration in minutes ("6 hours" → 360). Default duration 60 when not given.
@@ -160,6 +173,7 @@ Rules:
 
 Return ONLY JSON in this shape (omit keys that do not apply):
 {
+  "reasoning": string,
   "action": "create" | "cancel" | "complete" | "reschedule" | "list" | "sync" | "clarify",
   "reply": string,
   "event": { "name": string, "description": string, "eventType": string, "date": "YYYY-MM-DD", "time": "HH:MM", "duration": number, "priority": string },
@@ -173,8 +187,8 @@ Return ONLY JSON in this shape (omit keys that do not apply):
 User: ${req.message}
 `;
 
-    // Chat is interactive: minimal thinking, short per-model timeout, then fall through the chain
-    const raw = (await generateWithFallback(prompt, { json: true, temperature: 0.5, fast: true, timeoutMs: 8000 })) || "{}";
+    // Low thinking: enough to read the calendar and do time arithmetic, still quick for voice
+    const raw = (await generateWithFallback(prompt, { json: true, temperature: 0.3, thinking: "low", timeoutMs: 15000 })) || "{}";
     let parsed: any;
     try {
         parsed = JSON.parse(raw.trim().replace(/^```json|```$/g, ""));
@@ -185,7 +199,7 @@ User: ${req.message}
 
     const action = parsed.action as ChatResult["action"];
     const reply = typeof parsed.reply === "string" && parsed.reply.trim() ? parsed.reply.trim() : "Done.";
-    logger.info(`Chat: "${req.message}" → ${action}`);
+    logger.info(`Chat: "${req.message}" → ${action}${parsed.reasoning ? ` (${String(parsed.reasoning).slice(0, 200)})` : ""}`);
 
     switch (action) {
         case "create": {
