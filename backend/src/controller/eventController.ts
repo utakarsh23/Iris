@@ -4,6 +4,7 @@ import { Request, Response } from 'express';
 import { processWebhookEmails, triggerGoogleScript } from "../service/pipelineService";
 import { dailyMailSummary } from "../service/aiService";
 import { handleChatMessage } from "../service/chatService";
+import { transcribeAudio, synthesizeSpeech } from "../service/voiceService";
 import { DailySummary } from "../model/dailySummary";
 import { logger } from "../utils/logger";
 import config from "../config";
@@ -198,4 +199,37 @@ async function getEventsInRange(req: Request, res: Response) {
     }
 }
 
-export { getEventsInRange, chat, changeEvent, removeEvent, getUpcomingEvents, getEventsByDate, getPastEvents, getAllEvents, loadNewEvents, loadNewEventsWebhook, search, getDailySummary };
+async function transcribe(req: Request, res: Response) {
+    try {
+        const audio = req.body;
+        if (!Buffer.isBuffer(audio) || audio.length === 0) {
+            return res.status(400).json({ message: "Audio body is required" });
+        }
+        const text = await transcribeAudio(audio, req.headers["content-type"] || "audio/webm");
+        return res.status(200).json({ text });
+    } catch (error: any) {
+        logger.error("Error transcribing audio", error);
+        return res.status(500).json({ message: error?.message || "Couldn't transcribe audio" });
+    }
+}
+
+async function speak(req: Request, res: Response) {
+    try {
+        const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+        if (!text) {
+            return res.status(400).json({ message: "Text is required" });
+        }
+        if (text.length > 600) {
+            return res.status(400).json({ message: "Text is too long" });
+        }
+        const audio = await synthesizeSpeech(text);
+        res.setHeader("Content-Type", "audio/mpeg");
+        res.setHeader("Content-Length", audio.length);
+        return res.status(200).send(audio);
+    } catch (error: any) {
+        logger.error("Error synthesizing speech", error);
+        return res.status(500).json({ message: error?.message || "Couldn't generate speech" });
+    }
+}
+
+export { speak, transcribe, getEventsInRange, chat, changeEvent, removeEvent, getUpcomingEvents, getEventsByDate, getPastEvents, getAllEvents, loadNewEvents, loadNewEventsWebhook, search, getDailySummary };

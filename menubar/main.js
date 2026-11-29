@@ -1,6 +1,9 @@
 const { menubar } = require('menubar');
 const path = require('path');
-const { app, ipcMain, nativeImage, Menu, Notification, powerMonitor } = require('electron');
+const { app, ipcMain, nativeImage, Menu, Notification, powerMonitor, session, systemPreferences } = require('electron');
+// Spoken replies play after an async fetch, which can lose the click's user-gesture
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
 const mb = menubar({
     index: `file://${path.join(__dirname, 'index.html')}`,
     browserWindow: {
@@ -19,6 +22,11 @@ const mb = menubar({
 
 mb.on('ready', () => {
     console.log('Iris menubar app is ready!');
+
+    // Allow the renderer to use the microphone (voice commands); deny everything else
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+        callback(permission === 'media');
+    });
 
     // Launch Iris on Mac startup
     app.setLoginItemSettings({ openAtLogin: true });
@@ -61,4 +69,13 @@ mb.on('ready', () => {
             mb.window.webContents.send('system-wake');
         }
     });
+});
+
+// Renderer asks for mic access before the first recording (shows the macOS prompt once)
+ipcMain.handle('request-mic', async () => {
+    if (process.platform !== 'darwin') return true;
+    const status = systemPreferences.getMediaAccessStatus('microphone');
+    if (status === 'granted') return true;
+    if (status === 'denied' || status === 'restricted') return false;
+    return systemPreferences.askForMediaAccess('microphone');
 });

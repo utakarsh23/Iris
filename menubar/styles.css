@@ -520,6 +520,11 @@ button { font-family: inherit; }
     border-bottom: 1px solid #1a1a1c;
 }
 .chat-head-left { display: flex; align-items: center; gap: 10px; }
+.chat-head-right { display: flex; align-items: center; gap: 8px; }
+#speakToggle .wave { opacity: 0.35; }
+#speakToggle[aria-pressed="true"] { color: var(--bg); background: var(--lime); border-color: var(--lime); }
+#speakToggle[aria-pressed="true"] .wave { opacity: 1; }
+.msg.iris.speaking .iris-mark { border-color: var(--lime); animation: blink 1s ease-in-out infinite; }
 .chat-title { font-size: 14px; font-weight: 600; }
 .chat-sub { font-size: 11px; color: var(--text-3); margin-top: 2px; }
 
@@ -654,6 +659,31 @@ button { font-family: inherit; }
     border: 1px solid var(--line-2);
 }
 .composer:focus-within .kbd { display: none; }
+
+.mic-btn {
+    position: relative;
+    width: 30px;
+    height: 30px;
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 7px;
+    border: 1px solid var(--line-2);
+    background: var(--panel-2);
+    color: var(--text-2);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+.mic-btn:hover { color: var(--text); border-color: #45454a; }
+.mic-bars { display: none; align-items: center; gap: 2px; height: 14px; }
+.mic-bars i { display: block; width: 2px; height: 4px; border-radius: 1px; background: currentColor; transition: height 0.08s linear; }
+.mic-btn.recording { color: var(--bg); background: var(--lime); border-color: var(--lime); box-shadow: 0 0 0 0 rgba(212, 255, 58, 0.5); animation: micPulse 1.4s ease-out infinite; }
+.mic-btn.recording .mic-icon { display: none; }
+.mic-btn.recording .mic-bars { display: flex; }
+.mic-btn.working { pointer-events: none; color: var(--text-3); }
+.mic-btn.working .mic-icon { animation: blink 0.9s ease-in-out infinite; }
+@keyframes micPulse { 70% { box-shadow: 0 0 0 7px rgba(212, 255, 58, 0); } 100% { box-shadow: 0 0 0 0 rgba(212, 255, 58, 0); } }
+.composer.listening { border-color: var(--lime); }
 
 .send-btn {
     width: 30px;

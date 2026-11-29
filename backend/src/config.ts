@@ -22,6 +22,12 @@ const config = {
     geminiModel: process.env.GEMINI_MODEL!,
     googleScriptUrl: process.env.GOOGLE_SCRIPT_URL!,
     calendarToken: process.env.CALENDAR_TOKEN || "",
+    elevenLabs: {
+        apiKey: process.env.ELEVENLABS_API_KEY || "",
+        sttModel: process.env.ELEVENLABS_STT_MODEL || "scribe_v1",
+        ttsModel: process.env.ELEVENLABS_TTS_MODEL || "eleven_v4",
+        voiceId: process.env.ELEVENLABS_VOICE_ID || "",
+    },
 };
 
 export default config;

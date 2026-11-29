@@ -6,7 +6,7 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron .",
-    "build-mac": "electron-packager . Iris --app-name=Iris --platform=darwin --arch=arm64 --icon=assets/icon.icns --out=release-builds --overwrite"
+    "build-mac": "electron-packager . Iris --app-name=Iris --platform=darwin --arch=arm64 --icon=assets/icon.icns --out=release-builds --overwrite --usage-description.Microphone=\"Iris listens when you press the mic button to turn speech into calendar commands.\""
   },
   "devDependencies": {
     "electron": "^34.0.0",

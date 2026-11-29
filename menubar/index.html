@@ -124,7 +124,12 @@
                         <div class="chat-sub">Changes go straight to your calendar</div>
                     </div>
                 </div>
-                <kbd class="kbd">Esc</kbd>
+                <div class="chat-head-right">
+                    <button class="icon-btn small" id="speakToggle" title="Read replies aloud" aria-label="Read replies aloud" aria-pressed="false">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="wave" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+                    </button>
+                    <kbd class="kbd">Esc</kbd>
+                </div>
             </div>
             <div class="chat-log" id="chatLog">
                 <div class="chat-intro" id="chatIntro">
@@ -144,6 +149,10 @@
                 <svg class="composer-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                 <input id="chatInput" type="text" placeholder="Ask Iris to schedule, move or clear…" spellcheck="false" maxlength="500" aria-label="Ask Iris">
                 <kbd class="kbd" id="kbdHint">⌘K</kbd>
+                <button type="button" class="mic-btn" id="micBtn" title="Speak a command" aria-label="Speak a command">
+                    <svg class="mic-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5"/></svg>
+                    <span class="mic-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                </button>
                 <button type="submit" class="send-btn" id="sendBtn" aria-label="Send">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
                 </button>
