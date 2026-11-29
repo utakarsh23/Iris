@@ -1031,27 +1031,33 @@ const voiceCaption = $('voiceCaption');
 const voiceHint = $('voiceHint');
 const speakToggle = $('speakToggle');
 
-const MAX_RECORDING_MS = 20000;
+// Hands-free conversation: the mic stays open while voice mode is on, but nothing is recorded
+// or sent while you're silent. Speech opens a segment, a pause closes it and sends it, Iris
+// answers (mic ignored meanwhile, so it never hears itself), then it waits for you again.
+const MAX_SEGMENT_MS = 20000;  // longest single thing you can say
 const SILENCE_MS = 1300;       // pause this long after speaking → send
-const NO_SPEECH_MS = 7000;     // nothing said at all → stop listening
-const CALIBRATE_MS = 400;      // learn the room's background level first
-const MIN_SPEECH_MS = 350;     // ignore coughs / clicks
+const CALIBRATE_MS = 400;      // learn the room's background level when the mic opens
+const ECHO_GUARD_MS = 350;     // ignore the mic briefly after Iris stops talking
+const MIN_SPEECH_MS = 350;     // shorter bursts (coughs, clicks) are dropped, never sent
+const IDLE_TIMEOUT_MS = 60000; // a minute of silence → close the mic
 
 const voice = {
     active: false,
-    phase: 'idle',            // idle | listening | transcribing | thinking | speaking
+    phase: 'idle',            // idle | waiting | listening | transcribing | thinking | speaking
     level: 0,                 // smoothed 0..1 driving the ring
     angle: 0,
     frame: null,
     ctx: null,
-    analyser: null,
-    recorder: null,
+    micAnalyser: null,
+    speakAnalyser: null,
     stream: null,
+    recorder: null,
     chunks: [],
-    cancelled: false,
+    discard: false,
     heardMs: 0,
     quietSince: 0,
-    startedAt: 0,
+    ignoreUntil: 0,           // calibration / echo guard
+    waitingSince: 0,
     noise: 0.02,              // learned background level (raw RMS scale)
     maxTimer: null,
     fakeSpeech: 0             // >0 while the Mac's own voice is talking (no audio tap available)
@@ -1065,9 +1071,9 @@ let speakingMsg = null;
 micBtn.addEventListener('click', () => enterVoiceMode());
 $('voiceBack').addEventListener('click', () => exitVoiceMode());
 voiceStage.addEventListener('click', () => {
-    if (voice.phase === 'listening') finishListening();
-    else if (voice.phase === 'idle') startListening();
-    else if (voice.phase === 'speaking') { stopSpeaking(); setPhase('idle'); }
+    if (voice.phase === 'listening') endSegment();
+    else if (voice.phase === 'idle') openMic();
+    else if (voice.phase === 'speaking') { stopSpeaking(); resumeWaiting(); }
 });
 
 async function enterVoiceMode() {
@@ -1077,16 +1083,15 @@ async function enterVoiceMode() {
     voiceMode.setAttribute('aria-hidden', 'false');
     voiceCaption.textContent = '';
     startRingLoop();
-    await startListening();
+    await openMic();
 }
 
 /** Back / Esc: leave the ring and show the conversation. Anything already said still gets sent. */
 function exitVoiceMode() {
     if (!voice.active) return;
-    if (voice.phase === 'listening') {
-        voice.heardMs >= MIN_SPEECH_MS ? finishListening() : cancelListening();
-    }
+    if (voice.phase === 'listening') endSegment();
     voice.active = false;
+    closeMic();
     voiceMode.classList.remove('open');
     voiceMode.setAttribute('aria-hidden', 'true');
     stopRingLoop();
@@ -1098,19 +1103,21 @@ function setPhase(phase, caption) {
     voiceMode.dataset.phase = phase;
     const copy = {
         idle: ['Tap the ring to talk', 'Press Esc to see the chat'],
-        listening: ['Listening…', 'Pause or tap the ring to send'],
+        waiting: ['I’m listening', 'Talk whenever you’re ready · Esc to see the chat'],
+        listening: ['Hearing you…', 'Pause when you’re done'],
         transcribing: ['Got it', ''],
         thinking: ['Working on it…', ''],
-        speaking: ['Iris', 'Tap the ring to skip']
+        speaking: ['Iris', 'Tap the ring to interrupt']
     }[phase];
     voiceLabel.textContent = copy[0];
     voiceHint.textContent = copy[1];
     if (caption !== undefined) voiceCaption.textContent = caption;
-    micBtn.classList.toggle('recording', phase === 'listening');
+    micBtn.classList.toggle('recording', phase === 'waiting' || phase === 'listening');
 }
 
 function voiceError(text) {
     if (voice.active) {
+        closeMic();
         setPhase('idle', text);
         voiceLabel.textContent = 'Something went wrong';
     } else {
@@ -1121,17 +1128,17 @@ function voiceError(text) {
     }
 }
 
-// ---------- ring animation (one loop drives both listening and speaking) ----------
+// ---------- ring animation (one loop drives listening and speaking) ----------
 function audioCtx() {
     if (!voice.ctx || voice.ctx.state === 'closed') voice.ctx = new AudioContext();
     if (voice.ctx.state === 'suspended') voice.ctx.resume();
     return voice.ctx;
 }
 
-function readLevel() {
-    if (!voice.analyser) return 0;
-    const buf = new Uint8Array(voice.analyser.fftSize);
-    voice.analyser.getByteTimeDomainData(buf);
+function readLevel(analyser) {
+    if (!analyser) return 0;
+    const buf = new Uint8Array(analyser.fftSize);
+    analyser.getByteTimeDomainData(buf);
     let sum = 0;
     for (let i = 0; i < buf.length; i++) {
         const v = (buf[i] - 128) / 128;
@@ -1146,16 +1153,16 @@ function startRingLoop() {
         const dt = Math.min(0.05, (now - last) / 1000);
         last = now;
         let target = 0;
-        if (voice.phase === 'listening') {
-            const raw = readLevel();
-            trackSilence(raw, dt, now);
+        if (voice.phase === 'waiting' || voice.phase === 'listening') {
+            const raw = readLevel(voice.micAnalyser);
+            handleMic(raw, dt, now);
             // only what's above the room's background moves the ring
             target = Math.min(1, Math.max(0, raw - voice.noise * 1.6) * 6);
         } else if (voice.phase === 'speaking') {
-            target = voice.analyser ? Math.min(1, readLevel() * 4) : voice.fakeSpeech;
+            target = voice.speakAnalyser ? Math.min(1, readLevel(voice.speakAnalyser) * 4) : voice.fakeSpeech;
             voice.fakeSpeech *= 0.92; // word pulses from the Mac voice decay smoothly
         } else if (voice.phase === 'transcribing' || voice.phase === 'thinking') {
-            target = 0.12 + 0.06 * Math.sin(now / 420); // calm breathing while waiting
+            target = 0.12 + 0.06 * Math.sin(now / 420); // calm breathing while Iris works
         }
         // gentle attack, slower release: swells with words, eases off between them
         const k = target > voice.level ? 5 : 2.2;
@@ -1176,15 +1183,14 @@ function stopRingLoop() {
     voice.frame = null;
 }
 
-// ---------- listening ----------
-async function startListening() {
+// ---------- mic ----------
+async function openMic() {
     stopSpeaking();
     const allowed = await ipcRenderer.invoke('request-mic').catch(() => false);
     if (!allowed) {
         voiceError('Microphone access is off. Turn it on for Iris in System Settings › Privacy & Security › Microphone.');
         return;
     }
-
     try {
         voice.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     } catch (err) {
@@ -1192,79 +1198,98 @@ async function startListening() {
         voiceError("Couldn't open the microphone.");
         return;
     }
-    if (!voice.active) { voice.stream.getTracks().forEach(t => t.stop()); return; }
+    if (!voice.active) { closeMic(); return; }
 
     const ctx = audioCtx();
-    voice.analyser = ctx.createAnalyser();
-    voice.analyser.fftSize = 512;
-    ctx.createMediaStreamSource(voice.stream).connect(voice.analyser);
+    voice.micAnalyser = ctx.createAnalyser();
+    voice.micAnalyser.fftSize = 512;
+    ctx.createMediaStreamSource(voice.stream).connect(voice.micAnalyser);
+    voice.noise = 0.02;
+    voice.calibrating = true;
+    voice.ignoreUntil = performance.now() + CALIBRATE_MS;
+    voice.waitingSince = performance.now();
+    setPhase('waiting');
+}
 
+function closeMic() {
+    clearTimeout(voice.maxTimer);
+    if (voice.recorder && voice.recorder.state === 'recording') {
+        voice.discard = true;
+        voice.recorder.stop();
+    }
+    if (voice.stream) voice.stream.getTracks().forEach(t => t.stop());
+    voice.stream = null;
+    voice.micAnalyser = null;
+    micBtn.classList.remove('recording');
+}
+
+/** Back to waiting for the next thing you say (mic still open) */
+function resumeWaiting() {
+    if (!voice.active) return;
+    if (!voice.stream) { setPhase('idle'); return; }
+    voice.ignoreUntil = performance.now() + ECHO_GUARD_MS;
+    voice.waitingSince = performance.now();
+    setPhase('waiting');
+}
+
+function handleMic(raw, dt, now) {
+    if (now < voice.ignoreUntil) {
+        // calibration: learn the room's quiet level (skip during the post-reply echo guard)
+        if (voice.calibrating) voice.noise = Math.max(voice.noise * 0.8 + raw * 0.2, 0.004);
+        return;
+    }
+    voice.calibrating = false;
+    const speakAt = Math.max(0.025, voice.noise * 2.6);
+    const quietAt = Math.max(0.018, voice.noise * 1.7);
+    const loud = raw > speakAt;
+    // slowly follow the background (fan, AC, traffic) while nobody is talking
+    if (raw < quietAt) voice.noise += (raw - voice.noise) * Math.min(1, dt * 0.8);
+
+    if (voice.phase === 'waiting') {
+        if (loud) startSegment(dt);
+        else if (now - voice.waitingSince > IDLE_TIMEOUT_MS) {
+            closeMic();
+            setPhase('idle'); // long silence: stop listening, keep the last reply on screen
+        }
+        return;
+    }
+
+    // listening (recording a segment)
+    if (loud) {
+        voice.heardMs += dt * 1000;
+        voice.quietSince = 0;
+    } else if (raw < quietAt) {
+        if (!voice.quietSince) voice.quietSince = now;
+        else if (now - voice.quietSince > SILENCE_MS) endSegment();
+    }
+}
+
+function startSegment(dt) {
     const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
     voice.chunks = [];
-    voice.cancelled = false;
-    voice.heardMs = 0;
+    voice.discard = false;
+    voice.heardMs = dt * 1000;
     voice.quietSince = 0;
-    voice.startedAt = performance.now();
-    voice.noise = 0.02;
     voice.recorder = new MediaRecorder(voice.stream, { mimeType });
     voice.recorder.ondataavailable = (e) => { if (e.data.size) voice.chunks.push(e.data); };
     voice.recorder.onstop = () => {
-        const blob = new Blob(voice.chunks, { type: 'audio/webm' });
-        if (!voice.cancelled) uploadRecording(blob);
+        if (voice.discard) return;
+        uploadRecording(new Blob(voice.chunks, { type: 'audio/webm' }));
     };
     voice.recorder.start();
-    voice.maxTimer = setTimeout(finishListening, MAX_RECORDING_MS);
+    voice.maxTimer = setTimeout(() => endSegment(), MAX_SEGMENT_MS);
     setPhase('listening', '');
 }
 
-function trackSilence(raw, dt, now) {
-    const elapsed = now - voice.startedAt;
-    if (elapsed < CALIBRATE_MS) {
-        // first moments: learn how loud the room is when you're not talking
-        voice.noise = Math.max(voice.noise * 0.8 + raw * 0.2, 0.004);
-        return;
-    }
-    const speakAt = Math.max(0.025, voice.noise * 2.6);
-    const quietAt = Math.max(0.018, voice.noise * 1.7);
-
-    if (raw > speakAt) {
-        voice.heardMs += dt * 1000;
-        voice.quietSince = 0;
-    } else {
-        // slowly follow the background (fan, AC, traffic) while not talking
-        if (raw < quietAt) voice.noise += (raw - voice.noise) * Math.min(1, dt * 0.8);
-        if (voice.heardMs >= MIN_SPEECH_MS) {
-            if (raw < quietAt) {
-                if (!voice.quietSince) voice.quietSince = now;
-                else if (now - voice.quietSince > SILENCE_MS) finishListening();
-            }
-        } else if (elapsed > NO_SPEECH_MS) {
-            cancelListening(true); // never heard you talk: stop instead of listening forever
-        }
-    }
-}
-
-function releaseMic() {
+/** Close the current segment: send it if it was real speech, otherwise drop it silently */
+function endSegment() {
     clearTimeout(voice.maxTimer);
-    if (voice.stream) voice.stream.getTracks().forEach(t => t.stop());
-    voice.stream = null;
-    voice.analyser = null;
-}
-
-function finishListening() {
     if (!voice.recorder || voice.recorder.state !== 'recording') return;
-    if (voice.heardMs < MIN_SPEECH_MS) return cancelListening(true);
-    setPhase('transcribing');
+    const real = voice.heardMs >= MIN_SPEECH_MS;
+    voice.discard = !real;
     voice.recorder.stop();
-    releaseMic();
-}
-
-function cancelListening(stayOpen = false) {
-    voice.cancelled = true;
-    if (voice.recorder && voice.recorder.state === 'recording') voice.recorder.stop();
-    releaseMic();
-    micBtn.classList.remove('recording');
-    if (stayOpen && voice.active) setPhase('idle', "I didn't hear anything.");
+    if (real) setPhase('transcribing');
+    else resumeWaiting();
 }
 
 async function uploadRecording(blob) {
@@ -1278,10 +1303,7 @@ async function uploadRecording(blob) {
         if (!res.ok) throw new Error(data.message || `Transcription failed (${res.status})`);
 
         const text = (data.text || '').trim();
-        if (!text) {
-            if (voice.active) setPhase('idle', "Didn't catch that. Tap the ring to try again.");
-            return;
-        }
+        if (!text) { resumeWaiting(); return; }
         if (voice.active) setPhase('thinking', `“${text}”`);
         chatInput.value = text;
         sendChat(true);
@@ -1295,7 +1317,7 @@ async function uploadRecording(blob) {
 function voiceReply(text, fromVoice, msgEl) {
     if (voice.active) voiceCaption.textContent = text;
     if (fromVoice || speakAlways) speakReply(text, msgEl);
-    else if (voice.active) setPhase('idle');
+    else resumeWaiting();
 }
 
 // ---------- speaking ----------
@@ -1314,7 +1336,7 @@ speakToggle.addEventListener('click', () => {
 
 /** Free fallback: the Mac's built-in voice. No audio tap, so word boundaries pulse the ring. */
 function speakWithMac(text, msgEl) {
-    if (!('speechSynthesis' in window)) { if (voice.active) setPhase('idle'); return; }
+    if (!('speechSynthesis' in window)) { resumeWaiting(); return; }
     const u = new SpeechSynthesisUtterance(text);
     // Prefer the high-quality voices macOS can download for free (System Settings › Accessibility ›
     // Spoken Content › System voice › Manage Voices), then decent built-ins
@@ -1327,13 +1349,13 @@ function speakWithMac(text, msgEl) {
     u.onstart = () => {
         speakingMsg = msgEl;
         msgEl && msgEl.classList.add('speaking');
-        voice.analyser = null;
+        voice.speakAnalyser = null;
         if (voice.active) setPhase('speaking');
     };
     u.onboundary = () => { voice.fakeSpeech = 0.45 + Math.random() * 0.35; };
     u.onend = u.onerror = () => {
         if (speakingMsg) { speakingMsg.classList.remove('speaking'); speakingMsg = null; }
-        if (voice.active && voice.phase === 'speaking') setPhase('idle');
+        if (voice.active && voice.phase === 'speaking') resumeWaiting();
     };
     speechSynthesis.cancel();
     speechSynthesis.speak(u);
@@ -1346,7 +1368,7 @@ function stopSpeaking() {
         URL.revokeObjectURL(currentAudio.src);
         currentAudio = null;
     }
-    if (voice.phase === 'speaking') voice.analyser = null;
+    voice.speakAnalyser = null;
     if (speakingMsg) { speakingMsg.classList.remove('speaking'); speakingMsg = null; }
 }
 
@@ -1377,13 +1399,13 @@ async function speakReply(text, msgEl) {
         const src = ctx.createMediaElementSource(audio);
         src.connect(analyser);
         analyser.connect(ctx.destination);
-        voice.analyser = analyser;
+        voice.speakAnalyser = analyser;
         if (voice.active) setPhase('speaking');
 
         audio.onended = () => {
             if (currentAudio !== audio) return;
             stopSpeaking();
-            if (voice.active) setPhase('idle');
+            resumeWaiting(); // conversation continues: wait for your next sentence
         };
         await audio.play();
     } catch (err) {
@@ -1391,7 +1413,7 @@ async function speakReply(text, msgEl) {
         console.error('Speak failed:', err);
         if (msgEl) msgEl.title = `Couldn't read aloud: ${err.message}`;
         stopSpeaking();
-        if (voice.active) setPhase('idle');
+        resumeWaiting();
     }
 }
 
