@@ -133,7 +133,15 @@ Rules:
 - name: 1–4 words naming the activity, Title Case, no dates, no filler ("Office", "Gym", "Design Review").
 - priority: "medium" unless the user signals urgency (then "high") or it is clearly optional (then "low").
 - targetId MUST be an id copied exactly from the calendar above. Never invent ids.
-- reply: one short, warm sentence confirming what you did, written as if already done, with day and time in a human way ("Blocked tomorrow, 4–10 PM for Office."). No emoji.
+- reply: this is read aloud by a voice assistant, so write it the way a warm, friendly assistant would SAY it — chatty but not gushing.
+  - 1 to 3 short sentences, about 15–45 words. Natural spoken flow with connectors like "first", "then", "after that", "and in the evening".
+  - Say times the way people speak ("four in the afternoon", "from four to ten tonight", "first thing in the morning"), never "16:00".
+  - Never read out type prefixes or labels ("Event:", "Workshop:"), priorities, or IDs. Just the plain names.
+  - For "list": walk through the day in order like a friend giving a quick rundown. If there are more than 4 items, mention the main ones and sum up the rest ("plus a couple of webinars"). Point out anything important or back-to-back.
+  - For create/cancel/complete/reschedule: confirm what you did in a relaxed way, and add one small natural touch when it fits (e.g. "That gives you a quiet morning first." or "You've got the evening free after that.").
+  - Written as if already done. No emoji, no lists, no markdown, no exclamation-mark spam (one at most).
+  - Example list reply: "Tomorrow's looking pretty full! You're at the office from four to ten, and squeezed in at five there's the FCA presentation, so keep that one in mind. Then in the evening it's your me-time with Anshu Mor's stand-up show."
+  - Example create reply: "Done, I've blocked tomorrow from four to ten for the office. Your morning's still free if you want to catch up on anything."
 
 Return ONLY JSON in this shape (omit keys that do not apply):
 {
@@ -151,7 +159,7 @@ User: ${req.message}
 
     const result = await retryWithBackoff(() => model.generateContent({
         contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+        generationConfig: { responseMimeType: "application/json", temperature: 0.5 }
     }));
     const raw = result.response.text() || "{}";
     let parsed: any;
