@@ -28,7 +28,7 @@ function foldIcsLine(line: string): string {
     return result;
 }
 
-function getIcsStartAndEnd(date: Date, timeStr: string): { start: string, end: string } {
+function getIcsStartAndEnd(date: Date, timeStr: string, durationMin?: number): { start: string, end: string } {
     const d = new Date(date);
     const [hours, minutes] = (timeStr && timeStr !== "00:00" ? timeStr : "09:00").split(':').map(Number);
 
@@ -37,7 +37,7 @@ function getIcsStartAndEnd(date: Date, timeStr: string): { start: string, end: s
     const day = d.getUTCDate();
 
     const startMs = Date.UTC(year, month, day, hours, minutes, 0);
-    const endMs = startMs + 60 * 60 * 1000; // Default duration of 1 hour
+    const endMs = startMs + (durationMin && durationMin > 0 ? durationMin : 60) * 60 * 1000; // Default duration of 1 hour
 
     const start = new Date(startMs);
     const end = new Date(endMs);
@@ -87,7 +87,7 @@ export const getCalendarFeed = async (req: Request, res: Response) => {
         };
 
         for (const event of events) {
-            const { start, end } = getIcsStartAndEnd(event.date, event.time);
+            const { start, end } = getIcsStartAndEnd(event.date, event.time, event.duration);
 
             appendLine("BEGIN:VEVENT");
             appendLine(`UID:${event.eventHash}@iris.app`);

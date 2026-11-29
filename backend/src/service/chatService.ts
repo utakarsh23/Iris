@@ -1,0 +1,246 @@
+import { Event, IEvent } from "../model/eventsSchema";
+import { generateEventHash } from "./hashingService";
+import { model, retryWithBackoff } from "./aiService";
+import { logger } from "../utils/logger";
+
+// ─── Types ─────────────────────────────────────────────────────────────
+
+export interface ChatTurn {
+    role: "user" | "iris";
+    text: string;
+}
+
+export interface ChatRequest {
+    message: string;
+    now?: string;       // client's current time (ISO)
+    timeZone?: string;  // client's IANA zone, e.g. "Asia/Kolkata"
+    history?: ChatTurn[];
+}
+
+export interface ChatResult {
+    action: "create" | "cancel" | "complete" | "reschedule" | "list" | "clarify";
+    reply: string;
+    event?: any;
+    events?: any[];
+    conflicts?: { id: string; title: string; time: string }[];
+}
+
+const CHAT_SENDER = "Iris Chat <you@iris.local>";
+const EVENT_TYPES = ['ASSIGNMENT', 'EVENT', 'INTERVIEW', 'EXAM', 'MEETING', 'WEBINAR', 'WORKSHOP', 'SUBMISSION', 'FORM', 'HACKATHON', 'BLOCK', 'OTHER'];
+const PRIORITIES = ['ultra-high', 'high', 'medium', 'low'];
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+// ─── Helpers ───────────────────────────────────────────────────────────
+
+function isoDay(d: Date): string {
+    return new Date(d).toISOString().slice(0, 10);
+}
+
+/** "Sunday, 2026-11-29 16:05" in the user's zone */
+function describeNow(now: Date, timeZone: string): { label: string; today: string } {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone, weekday: "long", year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", hour12: false
+    }).formatToParts(now);
+    const get = (t: string) => parts.find(p => p.type === t)?.value || "";
+    const today = `${get("year")}-${get("month")}-${get("day")}`;
+    const hour = get("hour") === "24" ? "00" : get("hour");
+    return { label: `${get("weekday")}, ${today} ${hour}:${get("minute")}`, today };
+}
+
+function toMinutes(time: string): number {
+    const [h, m] = time.split(":").map(Number);
+    return h * 60 + m;
+}
+
+function clampDuration(value: any, fallback = 60): number {
+    const n = Math.round(Number(value));
+    if (!Number.isFinite(n) || n <= 0) return fallback;
+    return Math.min(n, 24 * 60);
+}
+
+function titleFor(eventType: string, name: string): string {
+    const core = (name || "Busy").replace(/^[^:]{1,20}:/, "").trim() || "Busy";
+    const label = eventType.charAt(0) + eventType.slice(1).toLowerCase();
+    return `${label}:${core}`;
+}
+
+/** Timed events on `date` whose span overlaps [start, start+duration) */
+async function findConflicts(date: string, time: string, duration: number, excludeId?: string) {
+    const sameDay = await Event.find({
+        isActive: true,
+        date: new Date(date),
+        eventStatus: { $in: ["pending", "rescheduled"] }
+    });
+    const start = toMinutes(time);
+    const end = start + duration;
+    return sameDay
+        .filter(e => String(e._id) !== excludeId && e.time && e.time !== "00:00")
+        .filter(e => {
+            const s = toMinutes(e.time);
+            const eEnd = s + (e.duration || 60);
+            return s < end && start < eEnd;
+        })
+        .map(e => ({ id: String(e._id), title: e.title, time: e.time }));
+}
+
+// ─── Main entry ────────────────────────────────────────────────────────
+
+export async function handleChatMessage(req: ChatRequest): Promise<ChatResult> {
+    const timeZone = req.timeZone || "Asia/Kolkata";
+    const now = req.now && !isNaN(Date.parse(req.now)) ? new Date(req.now) : new Date();
+    const { label: nowLabel, today } = describeNow(now, timeZone);
+
+    // Context: everything from a week ago through the next 60 days, so the model can target events by id
+    const from = new Date(today);
+    from.setUTCDate(from.getUTCDate() - 7);
+    const to = new Date(today);
+    to.setUTCDate(to.getUTCDate() + 60);
+    const known = await Event.find({ isActive: true, date: { $gte: from, $lte: to } }).sort({ date: 1, time: 1 });
+    const knownIds = new Set(known.map(e => String(e._id)));
+
+    const calendarContext = known.length === 0
+        ? "(calendar is empty)"
+        : known.map(e =>
+            `${e._id} | ${isoDay(e.date)} | ${e.time === "00:00" ? "all-day" : e.time} | ${e.duration || 60}min | ${e.title} | ${e.eventStatus} | ${e.priority}`
+        ).join("\n");
+
+    const history = (req.history || []).slice(-6)
+        .map(t => `${t.role === "user" ? "User" : "Iris"}: ${String(t.text).slice(0, 400)}`)
+        .join("\n");
+
+    const prompt = `
+You are Iris, a calendar assistant inside a macOS menubar app. Turn the user's message into exactly ONE action on their calendar.
+
+Current local date-time: ${nowLabel} (${timeZone}). Resolve "today", "tomorrow", "next Monday", "tonight" etc. against this.
+
+The user's calendar (id | date | time | duration | title | status | priority):
+${calendarContext}
+
+${history ? `Recent conversation (for follow-ups like "make it 5 hours" or "move that to Friday"):\n${history}\n` : ""}
+Actions:
+- "create": add a new entry. Blocking time ("block my calendar", "I'm busy", "hold 2 hours for gym") → eventType "BLOCK". Meetings, exams, interviews etc. use the matching type.
+- "cancel": remove an existing entry. Set targetId.
+- "complete": mark an existing entry done. Set targetId.
+- "reschedule": change date/time/duration of an existing entry. Set targetId and only the fields that change in "changes".
+- "list": the user asks what's on their calendar. Answer in "reply" from the calendar above; set listFrom/listTo.
+- "clarify": the request is missing something you truly cannot assume (e.g. no time at all for a meeting), or matches several entries. Ask ONE short question in "reply".
+
+Rules:
+- Times are 24h "HH:MM" local. "4PM" → "16:00". Duration in minutes ("6 hours" → 360). Default duration 60 when not given.
+- "from 4PM to 10PM" → time "16:00", duration 360.
+- name: 1–4 words naming the activity, Title Case, no dates, no filler ("Office", "Gym", "Design Review").
+- priority: "medium" unless the user signals urgency (then "high") or it is clearly optional (then "low").
+- targetId MUST be an id copied exactly from the calendar above. Never invent ids.
+- reply: one short, warm sentence confirming what you did, written as if already done, with day and time in a human way ("Blocked tomorrow, 4–10 PM for Office."). No emoji.
+
+Return ONLY JSON in this shape (omit keys that do not apply):
+{
+  "action": "create" | "cancel" | "complete" | "reschedule" | "list" | "clarify",
+  "reply": string,
+  "event": { "name": string, "description": string, "eventType": string, "date": "YYYY-MM-DD", "time": "HH:MM", "duration": number, "priority": string },
+  "targetId": string,
+  "changes": { "date": "YYYY-MM-DD", "time": "HH:MM", "duration": number },
+  "listFrom": "YYYY-MM-DD",
+  "listTo": "YYYY-MM-DD"
+}
+
+User: ${req.message}
+`;
+
+    const result = await retryWithBackoff(() => model.generateContent({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+    }));
+    const raw = result.response.text() || "{}";
+    let parsed: any;
+    try {
+        parsed = JSON.parse(raw.trim().replace(/^```json|```$/g, ""));
+    } catch {
+        logger.warn(`Chat: unparseable model output: ${raw.slice(0, 200)}`);
+        return { action: "clarify", reply: "Sorry, I didn't catch that. Could you rephrase?" };
+    }
+
+    const action = parsed.action as ChatResult["action"];
+    const reply = typeof parsed.reply === "string" && parsed.reply.trim() ? parsed.reply.trim() : "Done.";
+    logger.info(`Chat: "${req.message}" → ${action}`);
+
+    switch (action) {
+        case "create": {
+            const e = parsed.event || {};
+            if (!DATE_RE.test(e.date) || !TIME_RE.test(e.time)) {
+                return { action: "clarify", reply: "What day and time should I put that on?" };
+            }
+            const eventType = EVENT_TYPES.includes(String(e.eventType).toUpperCase()) ? String(e.eventType).toUpperCase() : "BLOCK";
+            const duration = clampDuration(e.duration);
+            const title = titleFor(eventType, e.name);
+            const conflicts = await findConflicts(e.date, e.time, duration);
+
+            const eventHash = generateEventHash(`${title}|${e.date}|${e.time}`, eventType, CHAT_SENDER);
+            const existing = await Event.findOne({ eventHash });
+            if (existing && existing.isActive) {
+                return { action: "create", reply: "That's already on your calendar.", event: existing, conflicts };
+            }
+
+            const doc = existing
+                ? Object.assign(existing, { isActive: true, eventStatus: "pending", duration })
+                : new Event({
+                    title,
+                    description: (e.description || `Created from Iris chat: "${req.message}"`).slice(0, 300),
+                    eventType,
+                    date: new Date(e.date),
+                    time: e.time,
+                    duration,
+                    priority: PRIORITIES.includes(e.priority) ? e.priority : "medium",
+                    eventStatus: "pending",
+                    senderEmail: CHAT_SENDER,
+                    eventHash,
+                    source: "chat"
+                });
+            await doc.save();
+            logger.info(`Chat: created "${title}" on ${e.date} ${e.time} (${duration}min)`);
+            return { action, reply, event: doc, conflicts };
+        }
+
+        case "cancel":
+        case "complete":
+        case "reschedule": {
+            if (!knownIds.has(String(parsed.targetId))) {
+                return { action: "clarify", reply: "Which entry do you mean? I couldn't match it on your calendar." };
+            }
+            const target = await Event.findById(parsed.targetId) as IEvent;
+            if (action === "complete") {
+                target.eventStatus = "completed";
+            } else if (action === "cancel") {
+                // Chat blocks vanish entirely; email events keep their history as "cancelled"
+                if (target.source === "chat") target.isActive = false;
+                else target.eventStatus = "cancelled";
+            } else {
+                const c = parsed.changes || {};
+                if (DATE_RE.test(c.date)) target.date = new Date(c.date);
+                if (TIME_RE.test(c.time)) target.time = c.time;
+                if (c.duration) target.duration = clampDuration(c.duration, target.duration || 60);
+                if (target.source !== "chat") target.eventStatus = "rescheduled";
+            }
+            await target.save();
+            const conflicts = action === "reschedule" && target.time !== "00:00"
+                ? await findConflicts(isoDay(target.date), target.time, target.duration || 60, String(target._id))
+                : undefined;
+            return { action, reply, event: target, conflicts };
+        }
+
+        case "list": {
+            const fromDay = DATE_RE.test(parsed.listFrom) ? parsed.listFrom : today;
+            const toDay = DATE_RE.test(parsed.listTo) ? parsed.listTo : fromDay;
+            const events = known.filter(e => {
+                const d = isoDay(e.date);
+                return d >= fromDay && d <= toDay && e.eventStatus !== "cancelled";
+            });
+            return { action, reply, events };
+        }
+
+        default:
+            return { action: "clarify", reply };
+    }
+}

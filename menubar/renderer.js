@@ -19,23 +19,88 @@ try {
 }
 
 // DOM Elements
-const loading = document.getElementById('loading');
-const emptyState = document.getElementById('emptyState');
-const eventsList = document.getElementById('eventsList');
-const refreshBtn = document.getElementById('refreshBtn');
-const footerStatus = document.getElementById('footerStatus');
+const $ = (id) => document.getElementById(id);
+const loading = $('loading');
+const emptyState = $('emptyState');
+const eventsList = $('eventsList');
+const refreshBtn = $('refreshBtn');
+const footerStatus = $('footerStatus');
 const tabs = document.querySelectorAll('.tab');
-const searchInput = document.getElementById('searchInput');
-const searchClear = document.getElementById('searchClear');
-const trashCount = document.getElementById('trashCount');
+const searchWrap = $('searchWrap');
+const searchToggle = $('searchToggle');
+const searchInput = $('searchInput');
+const searchClear = $('searchClear');
+const trashCount = $('trashCount');
 
+const hero = $('hero');
+const heroTitle = $('heroTitle');
+const heroMeta = $('heroMeta');
+const heroWhen = $('heroWhen');
+const heroCountdown = $('heroCountdown');
+const heroCountSub = $('heroCountSub');
+const heroProgress = $('heroProgress');
+
+const modeList = $('modeList');
+const modeCalendar = $('modeCalendar');
+const viewBtns = document.querySelectorAll('.view-btn');
+
+const chatSheet = $('chatSheet');
+const chatLog = $('chatLog');
+const chatClose = $('chatClose');
+const composer = $('composer');
+const chatInput = $('chatInput');
+const sendBtn = $('sendBtn');
+
+const fetchMailsBtn = $('fetchMailsBtn');
+const aiSummary = $('aiSummary');
+const aiSummaryText = $('aiSummaryText');
+
+let currentView = localStorage.getItem('irisView') === 'calendar' ? 'calendar' : 'list';
 let currentTab = 'upcoming';
 let searchTimeout = null;
 let trashedEvents = []; // UI-only trash — no backend calls
+let nextEvent = null;
+let chatHistory = [];
+let chatBusy = false;
 
-const fetchMailsBtn = document.getElementById('fetchMailsBtn');
-const aiSummary = document.getElementById('aiSummary');
-const aiSummaryText = document.getElementById('aiSummaryText');
+const ICONS = {
+    open: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
+    check: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+    close: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+    restore: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>',
+    calm: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>',
+    warn: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9"/></svg>',
+    trash: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+    tick: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#d4ff3a" stroke-width="2.6" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>'
+};
+
+const PRIORITY_LABEL = { 'ultra-high': 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
+const PRIORITY_COLOR = { 'ultra-high': '#ff6b5a', high: '#ffb37a', medium: '#9aa3ff', low: '#6b6b68' };
+
+$('brandDate').textContent = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
+
+// ========== VIEW SWITCH (list / calendar) ==========
+function setView(view) {
+    currentView = view;
+    localStorage.setItem('irisView', view);
+    viewBtns.forEach(b => b.classList.toggle('active', b.dataset.view === view));
+    modeList.classList.toggle('hidden', view !== 'list');
+    modeCalendar.classList.toggle('hidden', view !== 'calendar');
+    searchToggle.classList.toggle('hidden', view !== 'list');
+    refreshCurrent();
+}
+
+viewBtns.forEach(btn => btn.addEventListener('click', () => setView(btn.dataset.view)));
+
+function refreshCurrent() {
+    if (currentView === 'calendar') {
+        loadCalendar();
+    } else if (currentTab === 'trash') {
+        renderTrash();
+    } else {
+        fetchEvents();
+    }
+}
 
 // ========== TAB SWITCHING ==========
 tabs.forEach(tab => {
@@ -43,12 +108,7 @@ tabs.forEach(tab => {
         tabs.forEach(t => t.classList.remove('active'));
         tab.classList.add('active');
         currentTab = tab.dataset.tab;
-
-        if (currentTab === 'trash') {
-            renderTrash();
-        } else {
-            fetchEvents();
-        }
+        refreshCurrent();
     });
 });
 
@@ -56,16 +116,13 @@ tabs.forEach(tab => {
 refreshBtn.addEventListener('click', () => {
     searchInput.value = '';
     searchClear.classList.add('hidden');
-    if (currentTab === 'trash') {
-        renderTrash();
-    } else {
-        fetchEvents();
-    }
+    refreshCurrent();
 });
 
 fetchMailsBtn.addEventListener('click', async () => {
     fetchMailsBtn.classList.add('loading');
-    const originalText = fetchMailsBtn.innerHTML;
+    const label = fetchMailsBtn.querySelector('span');
+    const originalText = label.textContent;
 
     try {
         const res = await fetch(`${API_BASE}/load`);
@@ -73,10 +130,10 @@ fetchMailsBtn.addEventListener('click', async () => {
 
         if (res.ok) {
             // Wait a moment for GAS to process and hit webhook
-            fetchMailsBtn.innerHTML = 'Sent!';
+            label.textContent = 'Syncing';
             setTimeout(() => {
-                fetchEvents();
-                fetchMailsBtn.innerHTML = originalText;
+                refreshCurrent();
+                label.textContent = originalText;
                 fetchMailsBtn.classList.remove('loading');
             }, 5000);
         } else {
@@ -84,34 +141,36 @@ fetchMailsBtn.addEventListener('click', async () => {
         }
     } catch (err) {
         console.error('Fetch trigger failed:', err);
-        fetchMailsBtn.innerHTML = 'Error';
+        label.textContent = 'Failed';
         setTimeout(() => {
-            fetchMailsBtn.innerHTML = originalText;
+            label.textContent = originalText;
             fetchMailsBtn.classList.remove('loading');
         }, 2000);
     }
 });
 
 // ========== SEARCH ==========
+searchToggle.addEventListener('click', () => {
+    const opening = searchWrap.classList.contains('collapsed');
+    searchWrap.classList.toggle('collapsed', !opening);
+    searchToggle.classList.toggle('active', opening);
+    if (opening) {
+        setTimeout(() => searchInput.focus(), 120);
+    } else if (searchInput.value) {
+        searchClear.click();
+    }
+});
+
 searchInput.addEventListener('input', () => {
     const query = searchInput.value.trim();
-
-    if (query.length > 0) {
-        searchClear.classList.remove('hidden');
-    } else {
-        searchClear.classList.add('hidden');
-    }
+    searchClear.classList.toggle('hidden', query.length === 0);
 
     clearTimeout(searchTimeout);
     searchTimeout = setTimeout(() => {
         if (query.length > 0) {
             searchEvents(query);
         } else {
-            if (currentTab === 'trash') {
-                renderTrash();
-            } else {
-                fetchEvents();
-            }
+            refreshCurrent();
         }
     }, 300);
 });
@@ -119,14 +178,9 @@ searchInput.addEventListener('input', () => {
 searchClear.addEventListener('click', () => {
     searchInput.value = '';
     searchClear.classList.add('hidden');
-    if (currentTab === 'trash') {
-        renderTrash();
-    } else {
-        fetchEvents();
-    }
+    refreshCurrent();
 });
 
-// ========== SEARCH EVENTS ==========
 async function searchEvents(query) {
     showLoading();
     refreshBtn.classList.add('spinning');
@@ -138,29 +192,22 @@ async function searchEvents(query) {
         footerStatus.textContent = `Results for "${query}"`;
     } catch (err) {
         console.error('Search failed:', err);
-        showEmpty('⚠️', 'Search failed', 'Is your backend running?');
+        showEmpty('warn', 'Search failed', 'Is your backend running?');
     } finally {
         refreshBtn.classList.remove('spinning');
     }
 }
 
-// ========== FETCH EVENTS ==========
+// ========== FETCH EVENTS (list) ==========
 async function fetchEvents() {
     showLoading();
-
     refreshBtn.classList.add('spinning');
 
     let endpoint;
     switch (currentTab) {
-        case 'upcoming':
-            endpoint = `${API_BASE}/upcoming`;
-            break;
-        case 'past':
-            endpoint = `${API_BASE}/past/7`;
-            break;
-        case 'all':
-            endpoint = `${API_BASE}/all`;
-            break;
+        case 'upcoming': endpoint = `${API_BASE}/upcoming`; break;
+        case 'past': endpoint = `${API_BASE}/past/7`; break;
+        case 'all': endpoint = `${API_BASE}/all`; break;
         case 'trash':
             renderTrash();
             refreshBtn.classList.remove('spinning');
@@ -172,37 +219,43 @@ async function fetchEvents() {
         const data = await res.json();
 
         let events = [];
-
         if (currentTab === 'all' && data.events) {
-            const upcoming = data.events.upcoming || [];
-            const past = data.events.past || [];
-            events = [...upcoming, ...past];
+            events = [...(data.events.upcoming || []), ...(data.events.past || [])];
         } else if (data.events) {
             events = data.events;
         }
 
         // Filter out trashed events from display
         const trashedIds = new Set(trashedEvents.map(e => e._id));
-        events = events.filter(e => !trashedIds.has(e._id));
-        events = deduplicateEventsList(events);
+        events = deduplicateEventsList(events.filter(e => !trashedIds.has(e._id)));
 
         renderEvents(events);
 
-        // Ensure notifications are checked immediately on load!
         if (currentTab === 'upcoming') {
+            updateHero(events);
             checkNotifications(events);
         }
-
-        footerStatus.textContent = `Last updated: ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
+        markUpdated();
     } catch (err) {
         console.error('Failed to fetch events:', err);
-        showEmpty('⚠️', 'Connection failed', 'Is your backend running?');
+        setOnline(false);
+        showEmpty('warn', 'Connection failed', 'Is your backend running?');
     } finally {
         refreshBtn.classList.remove('spinning');
     }
 }
 
-// ========== TRASH HELPERS ==========
+function markUpdated() {
+    setOnline(true);
+    footerStatus.textContent = `Synced ${new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`;
+}
+
+function setOnline(ok) {
+    document.querySelector('.status-dot-live').classList.toggle('off', !ok);
+    if (!ok) footerStatus.textContent = 'Offline';
+}
+
+// ========== TRASH ==========
 function trashEvent(event) {
     trashedEvents.push(event);
     updateTrashCount();
@@ -214,70 +267,49 @@ function restoreEvent(event) {
 }
 
 function updateTrashCount() {
-    if (trashedEvents.length > 0) {
-        trashCount.textContent = trashedEvents.length;
-        trashCount.classList.remove('hidden');
-    } else {
-        trashCount.classList.add('hidden');
-    }
+    trashCount.textContent = trashedEvents.length;
+    trashCount.classList.toggle('hidden', trashedEvents.length === 0);
 }
 
-// ========== RENDER TRASH VIEW ==========
 function renderTrash() {
     loading.classList.add('hidden');
-
     if (trashedEvents.length === 0) {
-        showEmpty('🗑️', 'Trash is empty', 'Dismissed events will appear here');
-        footerStatus.textContent = `${trashedEvents.length} items in trash`;
+        showEmpty('trash', 'Trash is empty', 'Dismissed events land here');
+        footerStatus.textContent = '0 items in trash';
         return;
     }
-
-    const grouped = groupByDate(trashedEvents);
-    eventsList.innerHTML = '';
-
-    for (const [dateLabel, dateEvents] of Object.entries(grouped)) {
-        const group = document.createElement('div');
-        group.className = 'date-group';
-
-        const label = document.createElement('div');
-        label.className = 'date-label';
-        label.textContent = dateLabel;
-        group.appendChild(label);
-
-        dateEvents.forEach(event => {
-            group.appendChild(createTrashCard(event));
-        });
-
-        eventsList.appendChild(group);
-    }
-
-    emptyState.classList.add('hidden');
-    eventsList.classList.remove('hidden');
-    footerStatus.textContent = `${trashedEvents.length} items in trash`;
+    renderGroups(trashedEvents, createTrashCard);
+    footerStatus.textContent = `${trashedEvents.length} item${trashedEvents.length > 1 ? 's' : ''} in trash`;
 }
 
-// ========== RENDER EVENTS ==========
+// ========== RENDER LIST ==========
 function renderEvents(events) {
     if (!events || events.length === 0) {
-        showEmpty('🎉', 'No events found', "You're all clear!");
+        showEmpty('calm', "You're all clear", 'Nothing scheduled. Ask Iris to plan something.');
         return;
     }
+    renderGroups(events, createEventCard);
+}
 
-    const grouped = groupByDate(events);
+function renderGroups(events, makeCard) {
     eventsList.innerHTML = '';
 
-    for (const [dateLabel, dateEvents] of Object.entries(grouped)) {
+    for (const { label, isToday, items } of groupByDate(events)) {
         const group = document.createElement('div');
         group.className = 'date-group';
 
-        const label = document.createElement('div');
-        label.className = 'date-label';
-        label.textContent = dateLabel;
-        group.appendChild(label);
+        const labelEl = document.createElement('div');
+        labelEl.className = `date-label${isToday ? ' is-today' : ''}`;
+        labelEl.innerHTML = `<span>${escapeHtml(label)}</span><span class="date-count">${items.length} item${items.length > 1 ? 's' : ''}</span>`;
+        group.appendChild(labelEl);
 
-        dateEvents.forEach(event => {
-            group.appendChild(createEventCard(event));
-        });
+        const body = document.createElement('div');
+        body.className = 'date-group-body';
+        items
+            .slice()
+            .sort((a, b) => (a.time || '00:00').localeCompare(b.time || '00:00'))
+            .forEach(event => body.appendChild(makeCard(event)));
+        group.appendChild(body);
 
         eventsList.appendChild(group);
     }
@@ -287,91 +319,197 @@ function renderEvents(events) {
     eventsList.classList.remove('hidden');
 }
 
-// ========== CREATE EVENT CARD ==========
-function createEventCard(event) {
-    const card = document.createElement('div');
-    const priority = (event.priority || 'low').toLowerCase();
-    card.className = `event-card priority-${priority}`;
+// ========== TIME HELPERS ==========
+function cleanTitleOf(event) {
+    const t = event.title || '';
+    const colonIdx = t.indexOf(':');
+    return colonIdx !== -1 ? t.substring(colonIdx + 1).trim() : t;
+}
 
-    const eventType = (event.eventType || 'OTHER').toLowerCase();
-    const status = (event.eventStatus || 'pending').toLowerCase();
+function to12h(hhmm) {
+    const [h, m] = hhmm.split(':').map(Number);
+    return { time: `${h % 12 || 12}:${String(m).padStart(2, '0')}`, ampm: h >= 12 ? 'PM' : 'AM' };
+}
 
-    let cleanTitle = event.title || '';
-    const colonIdx = cleanTitle.indexOf(':');
-    if (colonIdx !== -1) {
-        cleanTitle = cleanTitle.substring(colonIdx + 1).trim();
+function addMinutes(hhmm, mins) {
+    const [h, m] = hhmm.split(':').map(Number);
+    const total = (h * 60 + m + mins) % (24 * 60);
+    return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function toMinutes(hhmm) {
+    const [h, m] = hhmm.split(':').map(Number);
+    return h * 60 + m;
+}
+
+function formatDuration(mins) {
+    if (!mins) return '';
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h && m) return `${h}h ${m}m`;
+    return h ? `${h} hr${h > 1 ? 's' : ''}` : `${m} min`;
+}
+
+function isTimed(event) {
+    return event.time && event.time !== '00:00';
+}
+
+/** "4:00 – 10:00 PM" or "9:30 AM" */
+function timeRange(event) {
+    if (!isTimed(event)) return 'All day';
+    const s = to12h(event.time);
+    if (!event.duration) return `${s.time} ${s.ampm}`;
+    const e = to12h(addMinutes(event.time, event.duration));
+    return s.ampm === e.ampm ? `${s.time} – ${e.time} ${e.ampm}` : `${s.time} ${s.ampm} – ${e.time} ${e.ampm}`;
+}
+
+/** YYYY-MM-DD of the event (dates are stored as UTC midnight) */
+function eventDay(event) {
+    return new Date(event.date).toISOString().split('T')[0];
+}
+
+function eventStart(event) {
+    return new Date(`${eventDay(event)}T${event.time || '00:00'}:00`);
+}
+
+/** local YYYY-MM-DD */
+function ymd(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function untilText(ms) {
+    const mins = Math.max(0, Math.round(ms / 60000));
+    if (mins < 60) return `${mins}m`;
+    const h = Math.floor(mins / 60);
+    if (h < 24) return `${h}h ${mins % 60}m`;
+    const d = Math.floor(h / 24);
+    return `${d}d ${h % 24}h`;
+}
+
+// ========== NEXT UP ==========
+function updateHero(events) {
+    const now = Date.now();
+    const candidates = (events || [])
+        .filter(e => isTimed(e) && ['pending', 'rescheduled'].includes(e.eventStatus))
+        .map(e => ({ e, start: eventStart(e).getTime() }))
+        .filter(x => x.start + (x.e.duration || 60) * 60000 > now)
+        .sort((a, b) => a.start - b.start);
+
+    if (candidates.length === 0) {
+        nextEvent = null;
+        hero.classList.add('hidden');
+        return;
     }
 
-    let timeStr = event.time || '00:00';
-    if (timeStr !== '00:00') {
-        const [h, m] = timeStr.split(':');
-        const hour = parseInt(h);
-        const ampm = hour >= 12 ? 'PM' : 'AM';
-        const displayHour = hour % 12 || 12;
-        timeStr = `${displayHour}:${m} ${ampm}`;
+    nextEvent = candidates[0];
+    const { e } = nextEvent;
+    const priority = (e.priority || 'low').toLowerCase();
+    heroTitle.textContent = cleanTitleOf(e);
+    heroWhen.textContent = `${dayWord(new Date(eventDay(e) + 'T00:00:00'))}, ${timeRange(e)}`;
+    heroMeta.innerHTML = `${escapeHtml(titleCase(e.eventType || 'Other'))}<span class="sep"></span>${escapeHtml(PRIORITY_LABEL[priority] || 'Low')} priority`;
+    hero.classList.remove('hidden');
+    tickHero();
+}
+
+function tickHero() {
+    if (!nextEvent) return;
+    const now = Date.now();
+    const { start, e } = nextEvent;
+    const end = start + (e.duration || 60) * 60000;
+
+    if (now >= start) {
+        hero.classList.add('is-now');
+        heroCountdown.textContent = untilText(end - now);
+        heroCountSub.textContent = 'left';
+        heroProgress.style.width = `${Math.min(100, ((now - start) / (end - start)) * 100)}%`;
     } else {
-        timeStr = 'All day';
+        hero.classList.remove('is-now');
+        heroCountdown.textContent = untilText(start - now);
+        heroCountSub.textContent = 'until start';
+        // Bar fills across the 12 hours leading up to the event
+        heroProgress.style.width = `${Math.max(3, 100 - ((start - now) / (12 * 3600000)) * 100)}%`;
     }
+}
+setInterval(tickHero, 30000);
+
+// ========== EVENT CARDS ==========
+function cardShell(event) {
+    const card = document.createElement('div');
+    const status = (event.eventStatus || 'pending').toLowerCase();
+    const isBlock = (event.eventType || '').toUpperCase() === 'BLOCK';
+    card.className = `event-card${isBlock ? ' is-block' : ''}${status === 'completed' ? ' is-done' : ''}`;
+    return card;
+}
+
+function timeColumn(event) {
+    if (!isTimed(event)) {
+        return `<div class="event-time-col"><div class="t-main">All day</div></div>`;
+    }
+    const { time, ampm } = to12h(event.time);
+    const sub = event.duration ? `<div class="t-sub">${formatDuration(event.duration)}</div>` : '';
+    return `<div class="event-time-col"><div class="t-main">${time} ${ampm}</div>${sub}</div>`;
+}
+
+function descriptionOf(event) {
+    if ((event.eventType || '').toUpperCase() === 'BLOCK' && event.duration) {
+        return `Blocked until ${timeRange(event).split('– ')[1] || ''}`.trim();
+    }
+    return event.description || '';
+}
+
+function metaRow(event) {
+    const status = (event.eventStatus || 'pending').toLowerCase();
+    // Only surface status when it's not the default
+    const statusTag = status !== 'pending'
+        ? `<span class="tag status-${status}"><span class="status-dot"></span>${status}</span>`
+        : '';
+    const typeTag = `<span class="tag">${escapeHtml(titleCase(event.eventType || 'Other'))}</span>`;
+    return `<div class="event-meta">${typeTag}${statusTag}</div>`;
+}
+
+function prioTag(event) {
+    const p = (event.priority || 'low').toLowerCase();
+    return `<span class="tag prio-tag prio-${p}">${PRIORITY_LABEL[p] || 'Low'}</span>`;
+}
+
+function createEventCard(event) {
+    const card = cardShell(event);
+    const status = (event.eventStatus || 'pending').toLowerCase();
+    const cleanTitle = cleanTitleOf(event);
+    const desc = descriptionOf(event);
 
     card.innerHTML = `
-        <div class="priority-indicator ${priority}"></div>
-        <div class="event-content" style="${status === 'completed' ? 'opacity: 0.55; text-decoration: line-through;' : ''}">
+        ${timeColumn(event)}
+        <div class="event-content">
             <div class="event-header-row">
                 <span class="event-title" title="${escapeHtml(cleanTitle)}">${escapeHtml(cleanTitle)}</span>
-                <div class="card-actions">
-                    <button class="open-url-btn" title="Open in Gmail" ${!event.emailUrl ? 'style="display:none;"' : ''}>
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line>
-                        </svg>
-                    </button>
-                    <button class="complete-btn" title="Mark as Completed" ${status === 'completed' ? 'disabled' : ''}>
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                            <polyline points="20 6 9 17 4 12"></polyline>
-                        </svg>
-                    </button>
-                    <button class="trash-btn" title="Dismiss">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>
-                        </svg>
-                    </button>
+                <div class="side">
+                    ${prioTag(event)}
+                    <div class="card-actions">
+                        <button class="open-url-btn" title="Open in Gmail" ${!event.emailUrl ? 'style="display:none;"' : ''}>${ICONS.open}</button>
+                        <button class="complete-btn" title="Mark as completed" ${status === 'completed' ? 'disabled' : ''}>${ICONS.check}</button>
+                        <button class="trash-btn" title="Dismiss">${ICONS.close}</button>
+                    </div>
                 </div>
             </div>
-            ${event.description ? `<div class="event-desc">${escapeHtml(event.description)}</div>` : ''}
-            <div class="event-meta">
-                <span class="event-time">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline>
-                    </svg>
-                    ${timeStr}
-                </span>
-                <span class="event-badge badge-${eventType}">${event.eventType}</span>
-                <span class="status-badge status-${status}">
-                    <span class="status-dot"></span>
-                    ${status}
-                </span>
-            </div>
+            ${desc ? `<div class="event-desc">${escapeHtml(desc)}</div>` : ''}
+            ${metaRow(event)}
         </div>
     `;
 
     // Trash = UI-only dismiss, no backend call
-    const trashBtn = card.querySelector('.trash-btn');
-    trashBtn.addEventListener('click', (e) => {
+    card.querySelector('.trash-btn').addEventListener('click', (e) => {
         e.stopPropagation();
         trashEvent(event);
-        card.style.opacity = '0';
-        card.style.transform = 'translateX(24px) scale(0.96)';
-        card.style.transition = 'all 0.22s cubic-bezier(0.16, 1, 0.3, 1)';
-        setTimeout(() => {
-            card.remove();
+        removeCardAnimated(card, 24, () => {
             if (eventsList.querySelectorAll('.event-card').length === 0) {
-                showEmpty('🎉', 'All cleared', 'No events left');
+                showEmpty('calm', 'All cleared', 'No events left');
             }
-        }, 220);
+        });
     });
 
-    // Open URL
     const openBtn = card.querySelector('.open-url-btn');
-    if (openBtn && event.emailUrl) {
+    if (event.emailUrl) {
         openBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             shell.openExternal(event.emailUrl);
@@ -379,35 +517,17 @@ function createEventCard(event) {
     }
 
     const completeBtn = card.querySelector('.complete-btn');
-    if (completeBtn && status !== 'completed') {
+    if (status !== 'completed') {
         completeBtn.addEventListener('click', async (e) => {
             e.stopPropagation();
-            completeBtn.style.pointerEvents = 'none';
-            completeBtn.style.opacity = '0.5';
-
-            try {
-                const res = await fetch(`${API_BASE}/update/${event._id}`, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ eventStatus: 'completed' })
-                });
-
-                if (res.ok) {
-                    // Update UI locally instead of full refresh for smooth experience
-                    const content = card.querySelector('.event-content');
-                    content.style.opacity = '0.55';
-                    content.style.textDecoration = 'line-through';
-
-                    const statusBadge = card.querySelector('.status-badge');
-                    statusBadge.className = 'status-badge status-completed';
-                    statusBadge.innerHTML = '<span class="status-dot"></span> completed';
-
-                    completeBtn.disabled = true;
-                }
-            } catch (err) {
-                console.error('Failed to mark event as completed', err);
-                completeBtn.style.pointerEvents = 'auto';
-                completeBtn.style.opacity = '1';
+            completeBtn.disabled = true;
+            const ok = await markCompleted(event);
+            if (ok) {
+                card.classList.add('is-done');
+                card.querySelector('.event-meta').innerHTML = metaRow(event).replace(/^<div class="event-meta">|<\/div>$/g, '');
+                if (nextEvent && nextEvent.e._id === event._id) fetchEvents();
+            } else {
+                completeBtn.disabled = false;
             }
         });
     }
@@ -415,125 +535,285 @@ function createEventCard(event) {
     return card;
 }
 
-// ========== CREATE TRASH CARD (with restore button) ==========
+async function markCompleted(event) {
+    try {
+        const res = await fetch(`${API_BASE}/update/${event._id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ eventStatus: 'completed' })
+        });
+        if (res.ok) event.eventStatus = 'completed';
+        return res.ok;
+    } catch (err) {
+        console.error('Failed to mark event as completed', err);
+        return false;
+    }
+}
+
+function removeCardAnimated(card, dx, after) {
+    card.style.transition = 'all 0.22s cubic-bezier(0.16, 1, 0.3, 1)';
+    card.style.opacity = '0';
+    card.style.transform = `translateX(${dx}px)`;
+    setTimeout(() => {
+        const group = card.closest('.date-group');
+        card.remove();
+        if (group && !group.querySelector('.event-card')) group.remove();
+        after && after();
+    }, 220);
+}
+
 function createTrashCard(event) {
-    const card = document.createElement('div');
-    const priority = (event.priority || 'low').toLowerCase();
-    card.className = `event-card priority-${priority}`;
-    card.style.opacity = '0.65';
-
-    const eventType = (event.eventType || 'OTHER').toLowerCase();
-    const status = (event.eventStatus || 'pending').toLowerCase();
-
-    let cleanTitle = event.title || '';
-    const colonIdx = cleanTitle.indexOf(':');
-    if (colonIdx !== -1) {
-        cleanTitle = cleanTitle.substring(colonIdx + 1).trim();
-    }
-
-    let timeStr = event.time || '00:00';
-    if (timeStr !== '00:00') {
-        const [h, m] = timeStr.split(':');
-        const hour = parseInt(h);
-        const ampm = hour >= 12 ? 'PM' : 'AM';
-        const displayHour = hour % 12 || 12;
-        timeStr = `${displayHour}:${m} ${ampm}`;
-    } else {
-        timeStr = 'All day';
-    }
+    const card = cardShell(event);
+    const cleanTitle = cleanTitleOf(event);
+    const desc = descriptionOf(event);
 
     card.innerHTML = `
-        <div class="priority-indicator ${priority}"></div>
-        <div class="event-content">
+        ${timeColumn(event)}
+        <div class="event-content" style="opacity: 0.6">
             <div class="event-header-row">
                 <span class="event-title" title="${escapeHtml(cleanTitle)}">${escapeHtml(cleanTitle)}</span>
-                <div class="card-actions" style="opacity: 1;">
-                    <button class="restore-btn" title="Restore event">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
-                            <path d="M3 3v5h5"/>
-                        </svg>
-                    </button>
+                <div class="card-actions" style="opacity: 1">
+                    <button class="restore-btn" title="Restore event">${ICONS.restore}</button>
                 </div>
             </div>
-            ${event.description ? `<div class="event-desc">${escapeHtml(event.description)}</div>` : ''}
-            <div class="event-meta">
-                <span class="event-time">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline>
-                    </svg>
-                    ${timeStr}
-                </span>
-                <span class="event-badge badge-${eventType}">${event.eventType}</span>
-                <span class="status-badge status-${status}">
-                    <span class="status-dot"></span>
-                    ${status}
-                </span>
-            </div>
+            ${desc ? `<div class="event-desc">${escapeHtml(desc)}</div>` : ''}
+            ${metaRow(event)}
         </div>
     `;
 
-    // Restore = put back in normal view
-    const restoreBtn = card.querySelector('.restore-btn');
-    restoreBtn.addEventListener('click', (e) => {
+    card.querySelector('.restore-btn').addEventListener('click', (e) => {
         e.stopPropagation();
         restoreEvent(event);
-        card.style.opacity = '0';
-        card.style.transform = 'translateX(-24px) scale(0.96)';
-        card.style.transition = 'all 0.22s cubic-bezier(0.16, 1, 0.3, 1)';
-        setTimeout(() => {
-            card.remove();
-            if (trashedEvents.length === 0) {
-                showEmpty('🗑️', 'Trash is empty', 'Dismissed events will appear here');
-            }
+        removeCardAnimated(card, -24, () => {
+            if (trashedEvents.length === 0) showEmpty('trash', 'Trash is empty', 'Dismissed events land here');
             footerStatus.textContent = `${trashedEvents.length} items in trash`;
-        }, 220);
+        });
     });
 
     return card;
 }
 
 // ========== GROUP BY DATE ==========
-function groupByDate(events) {
-    const groups = {};
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+function dayWord(date) {
+    const d = new Date(date); d.setHours(0, 0, 0, 0);
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const diff = Math.round((d - today) / 86400000);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Tomorrow';
+    if (diff === -1) return 'Yesterday';
+    return d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+}
 
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
+function groupByDate(events) {
+    const groups = new Map();
+    const todayKey = ymd(new Date());
 
     events.forEach(event => {
-        const eventDate = new Date(event.date);
-        eventDate.setHours(0, 0, 0, 0);
-
-        let label;
-        if (eventDate.getTime() === today.getTime()) {
-            label = 'Today';
-        } else if (eventDate.getTime() === tomorrow.getTime()) {
-            label = 'Tomorrow';
-        } else {
-            label = formatDate(eventDate);
+        const key = eventDay(event);
+        if (!groups.has(key)) {
+            const d = new Date(key + 'T00:00:00');
+            const word = dayWord(d);
+            const long = d.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' });
+            const label = ['Today', 'Tomorrow', 'Yesterday'].includes(word)
+                ? `${word} · ${d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric' })}`
+                : long;
+            groups.set(key, { label, isToday: key === todayKey, items: [] });
         }
-
-        if (!groups[label]) groups[label] = [];
-        groups[label].push(event);
+        groups.get(key).items.push(event);
     });
 
-    return groups;
+    return Array.from(groups.entries())
+        .sort((a, b) => (currentTab === 'past' ? b[0].localeCompare(a[0]) : a[0].localeCompare(b[0])))
+        .map(([, g]) => g);
+}
+
+// ========== CALENDAR ==========
+let calSelected = new Date(); calSelected.setHours(0, 0, 0, 0);
+let calWeekEvents = [];
+
+function weekStart(d) {
+    const s = new Date(d);
+    s.setDate(s.getDate() - s.getDay()); // Sunday
+    s.setHours(0, 0, 0, 0);
+    return s;
+}
+
+$('calPrev').addEventListener('click', () => { calSelected.setDate(calSelected.getDate() - 7); loadCalendar(); });
+$('calNext').addEventListener('click', () => { calSelected.setDate(calSelected.getDate() + 7); loadCalendar(); });
+$('calToday').addEventListener('click', () => { calSelected = new Date(); calSelected.setHours(0, 0, 0, 0); loadCalendar(); });
+
+async function loadCalendar() {
+    const start = weekStart(calSelected);
+    const end = new Date(start); end.setDate(end.getDate() + 6);
+    $('calMonth').textContent = calSelected.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+    refreshBtn.classList.add('spinning');
+
+    try {
+        const res = await fetch(`${API_BASE}/range?from=${ymd(start)}&to=${ymd(end)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message);
+        const trashedIds = new Set(trashedEvents.map(e => e._id));
+        calWeekEvents = (data.events || []).filter(e => !trashedIds.has(e._id) && e.eventStatus !== 'cancelled');
+        markUpdated();
+    } catch (err) {
+        console.error('Calendar fetch failed:', err);
+        calWeekEvents = [];
+        setOnline(false);
+    } finally {
+        refreshBtn.classList.remove('spinning');
+    }
+    renderCalendar();
+}
+
+function renderCalendar() {
+    const start = weekStart(calSelected);
+    const todayKey = ymd(new Date());
+    const selKey = ymd(calSelected);
+    const strip = $('weekStrip');
+    strip.innerHTML = '';
+
+    for (let i = 0; i < 7; i++) {
+        const d = new Date(start); d.setDate(d.getDate() + i);
+        const key = ymd(d);
+        const dayEvents = calWeekEvents.filter(e => eventDay(e) === key);
+        const dots = dayEvents.slice(0, 3)
+            .map(e => `<span style="--c:${PRIORITY_COLOR[(e.priority || 'low').toLowerCase()]}"></span>`).join('');
+
+        const btn = document.createElement('button');
+        btn.className = `wday${key === todayKey ? ' is-today' : ''}${key === selKey ? ' selected' : ''}`;
+        btn.setAttribute('aria-label', d.toDateString());
+        btn.innerHTML = `
+            <span class="wd-name">${d.toLocaleDateString('en-IN', { weekday: 'short' })}</span>
+            <span class="wd-num">${d.getDate()}</span>
+            <span class="wd-dots">${dots}</span>`;
+        btn.addEventListener('click', () => {
+            calSelected = d;
+            renderCalendar();
+        });
+        strip.appendChild(btn);
+    }
+
+    renderDay(calWeekEvents.filter(e => eventDay(e) === selKey));
+}
+
+function renderDay(events) {
+    const timed = events.filter(isTimed).sort((a, b) => a.time.localeCompare(b.time));
+    const allDay = events.filter(e => !isTimed(e));
+
+    $('dayTitle').textContent = calSelected.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' });
+    const booked = timed.reduce((sum, e) => sum + (e.duration || 60), 0);
+    $('daySum').textContent = events.length === 0
+        ? 'Nothing scheduled'
+        : `${booked ? `${+(booked / 60).toFixed(1)} h booked · ` : ''}${events.length} item${events.length > 1 ? 's' : ''}`;
+
+    // All-day strip
+    const allDayRow = $('allDayRow');
+    allDayRow.innerHTML = allDay.map(e =>
+        `<span class="allday-chip" style="--c:${PRIORITY_COLOR[(e.priority || 'low').toLowerCase()]}" title="${escapeHtml(cleanTitleOf(e))}">${escapeHtml(cleanTitleOf(e))}</span>`
+    ).join('');
+    allDayRow.classList.toggle('hidden', allDay.length === 0);
+
+    // Visible hour range: 8 AM–10 PM, stretched to fit events
+    let firstHour = 8, lastHour = 22;
+    timed.forEach(e => {
+        const s = toMinutes(e.time);
+        firstHour = Math.min(firstHour, Math.floor(s / 60));
+        lastHour = Math.max(lastHour, Math.min(24, Math.ceil((s + (e.duration || 60)) / 60)));
+    });
+
+    const HOUR = 44;
+    const grid = $('dayGrid');
+    grid.innerHTML = '';
+    grid.style.height = `${(lastHour - firstHour) * HOUR + 1}px`;
+
+    for (let h = firstHour; h <= lastHour; h++) {
+        const line = document.createElement('div');
+        line.className = 'hour-line';
+        line.style.top = `${(h - firstHour) * HOUR}px`;
+        if (h < 24) line.textContent = h === 12 ? '12 PM' : h === 0 ? '12 AM' : h < 12 ? `${h} AM` : `${h - 12} PM`;
+        if (h === lastHour) line.style.height = '0';
+        grid.appendChild(line);
+    }
+
+    // Lay overlapping events side by side
+    const placed = layoutColumns(timed);
+    const LEFT = 50;
+    placed.forEach(({ e, col, cols }) => {
+        const s = toMinutes(e.time);
+        const dur = e.duration || 60;
+        const block = document.createElement('div');
+        const isBlock = (e.eventType || '').toUpperCase() === 'BLOCK';
+        const done = e.eventStatus === 'completed';
+        block.className = `cal-block${isBlock ? ' is-block' : ''}${done ? ' is-done' : ''}${e.emailUrl ? ' has-link' : ''}`;
+        block.style.setProperty('--c', PRIORITY_COLOR[(e.priority || 'low').toLowerCase()]);
+        block.style.top = `${((s - firstHour * 60) / 60) * HOUR + 1}px`;
+        block.style.height = `${Math.max(20, (dur / 60) * HOUR - 2)}px`;
+        block.style.left = `calc(${LEFT}px + (100% - ${LEFT}px) * ${col / cols})`;
+        block.style.width = `calc((100% - ${LEFT}px) / ${cols} - 4px)`;
+        block.title = `${cleanTitleOf(e)} · ${timeRange(e)}${e.emailUrl ? ' · click to open email' : ''}`;
+        block.innerHTML = `
+            <div class="cb-title">${escapeHtml(cleanTitleOf(e))}</div>
+            ${dur >= 40 ? `<div class="cb-time">${escapeHtml(timeRange(e))}${isBlock ? ' · Block' : ''}</div>` : ''}`;
+        if (e.emailUrl) block.addEventListener('click', () => shell.openExternal(e.emailUrl));
+        grid.appendChild(block);
+    });
+
+    // Now line + scroll position
+    const wrap = $('dayGridWrap');
+    const now = new Date();
+    if (ymd(now) === ymd(calSelected)) {
+        const mins = now.getHours() * 60 + now.getMinutes();
+        if (mins >= firstHour * 60 && mins <= lastHour * 60) {
+            const line = document.createElement('div');
+            line.className = 'now-line';
+            line.style.top = `${((mins - firstHour * 60) / 60) * HOUR}px`;
+            grid.appendChild(line);
+        }
+        wrap.scrollTop = Math.max(0, ((mins - firstHour * 60) / 60) * HOUR - 80);
+    } else if (timed.length) {
+        wrap.scrollTop = Math.max(0, ((toMinutes(timed[0].time) - firstHour * 60) / 60) * HOUR - 20);
+    } else {
+        wrap.scrollTop = 0;
+    }
+}
+
+/** Greedy column assignment within each cluster of overlapping events */
+function layoutColumns(events) {
+    const out = [];
+    let cluster = [];
+    let clusterEnd = -1;
+
+    const flush = () => {
+        const colEnds = [];
+        const assigned = cluster.map(e => {
+            const s = toMinutes(e.time);
+            let col = colEnds.findIndex(end => end <= s);
+            if (col === -1) { col = colEnds.length; colEnds.push(0); }
+            colEnds[col] = s + (e.duration || 60);
+            return { e, col };
+        });
+        assigned.forEach(a => out.push({ ...a, cols: colEnds.length }));
+        cluster = [];
+    };
+
+    events.forEach(e => {
+        const s = toMinutes(e.time);
+        if (cluster.length && s >= clusterEnd) flush();
+        cluster.push(e);
+        clusterEnd = Math.max(clusterEnd, s + (e.duration || 60));
+    });
+    if (cluster.length) flush();
+    return out;
 }
 
 // ========== HELPERS ==========
-function formatDate(date) {
-    return date.toLocaleDateString('en-IN', {
-        weekday: 'short',
-        month: 'short',
-        day: 'numeric'
-    });
+function titleCase(s) {
+    return String(s).charAt(0).toUpperCase() + String(s).slice(1).toLowerCase();
 }
 
 function escapeHtml(text) {
     const div = document.createElement('div');
-    div.textContent = text;
+    div.textContent = text == null ? '' : String(text);
     return div.innerHTML;
 }
 
@@ -543,17 +823,182 @@ function showLoading() {
     eventsList.classList.add('hidden');
 }
 
-function showEmpty(icon, title, sub) {
+/** kind: 'calm' | 'warn' | 'trash' */
+function showEmpty(kind, title, sub) {
     loading.classList.add('hidden');
     eventsList.classList.add('hidden');
     emptyState.classList.remove('hidden');
     emptyState.innerHTML = `
-        <div class="empty-icon-wrap">
-            <span class="empty-icon">${icon}</span>
-        </div>
-        <p>${title}</p>
-        <span class="empty-sub">${sub}</span>
+        <div class="empty-icon ${kind === 'warn' ? 'warn' : ''}">${ICONS[kind] || ICONS.calm}</div>
+        <p>${escapeHtml(title)}</p>
+        <span class="empty-sub">${escapeHtml(sub)}</span>
     `;
+}
+
+// ========== CHAT ==========
+function openChat() {
+    chatSheet.classList.add('open');
+    chatSheet.setAttribute('aria-hidden', 'false');
+}
+
+function closeChat() {
+    chatSheet.classList.remove('open');
+    chatSheet.setAttribute('aria-hidden', 'true');
+    chatInput.blur();
+}
+
+chatClose.addEventListener('click', closeChat);
+chatInput.addEventListener('focus', openChat);
+
+document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        chatInput.focus();
+    } else if (e.key === 'Escape' && chatSheet.classList.contains('open')) {
+        closeChat();
+    }
+});
+
+document.querySelectorAll('.suggestion').forEach(btn => {
+    btn.addEventListener('click', () => {
+        chatInput.value = btn.textContent.trim();
+        sendChat();
+    });
+});
+
+composer.addEventListener('submit', (e) => {
+    e.preventDefault();
+    sendChat();
+});
+
+function appendUser(text) {
+    const intro = $('chatIntro');
+    if (intro) intro.remove();
+    const el = document.createElement('div');
+    el.className = 'msg user';
+    el.textContent = text;
+    chatLog.appendChild(el);
+    chatLog.scrollTop = chatLog.scrollHeight;
+}
+
+function appendIris(bodyHtml) {
+    const el = document.createElement('div');
+    el.className = 'msg iris';
+    el.innerHTML = `<div class="iris-mark" aria-hidden="true"><span></span></div><div class="msg-body">${bodyHtml}</div>`;
+    chatLog.appendChild(el);
+    chatLog.scrollTop = chatLog.scrollHeight;
+    return el;
+}
+
+function receipt(result) {
+    const { action, event, events, conflicts } = result;
+
+    if (action === 'list') {
+        if (!events || events.length === 0) return '';
+        const rows = events.slice(0, 8).map(e =>
+            `<div><b>${escapeHtml(isTimed(e) ? timeRange(e).split(' – ')[0] : 'All day')}</b><span>${escapeHtml(cleanTitleOf(e))}</span></div>`
+        ).join('');
+        return `<div class="receipt"><div class="receipt-head"><span>On your calendar</span><span>${events.length}</span></div><div class="receipt-list">${rows}</div></div>`;
+    }
+    if (!event || !['create', 'cancel', 'complete', 'reschedule'].includes(action)) return '';
+
+    const head = { create: 'Added to calendar', cancel: 'Removed', complete: 'Marked done', reschedule: 'Moved' }[action];
+    const d = new Date(eventDay(event) + 'T00:00:00');
+    const when = `${d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })} · ${timeRange(event)}`;
+    const warn = conflicts && conflicts.length
+        ? `<div class="receipt-warn">Overlaps ${conflicts.map(c => escapeHtml(cleanTitleOf(c))).join(', ')}</div>`
+        : '';
+    const actions = action === 'create'
+        ? `<div class="receipt-actions"><button class="mini-btn" data-undo="${escapeHtml(event._id)}">Undo</button><button class="mini-btn" data-show="${escapeHtml(eventDay(event))}">Show in calendar</button></div>`
+        : `<div class="receipt-actions"><button class="mini-btn" data-show="${escapeHtml(eventDay(event))}">Show in calendar</button></div>`;
+
+    return `
+        <div class="receipt">
+            <div class="receipt-head"><span>${ICONS.tick}${head}</span><span>${escapeHtml(titleCase(event.eventType || 'Other'))}</span></div>
+            <div class="receipt-grid">
+                <span class="k">Title</span><span class="v strong">${escapeHtml(cleanTitleOf(event))}</span>
+                <span class="k">When</span><span class="v">${escapeHtml(when)}</span>
+                ${event.duration ? `<span class="k">Length</span><span class="v">${escapeHtml(formatDuration(event.duration))}</span>` : ''}
+            </div>
+            ${warn}
+            ${actions}
+        </div>`;
+}
+
+async function sendChat() {
+    const message = chatInput.value.trim();
+    if (!message || chatBusy) return;
+
+    openChat();
+    chatBusy = true;
+    composer.classList.add('busy');
+    sendBtn.disabled = true;
+    chatInput.value = '';
+
+    appendUser(message);
+    const pending = appendIris('<div class="typing"><span></span><span></span><span></span></div>');
+    const body = pending.querySelector('.msg-body');
+
+    try {
+        const res = await fetch(`${API_BASE}/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                message,
+                now: new Date().toISOString(),
+                timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                history: chatHistory
+            })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Request failed');
+
+        body.innerHTML = `<div class="msg-text">${escapeHtml(data.reply)}</div>${receipt(data)}`;
+        chatHistory.push({ role: 'user', text: message }, { role: 'iris', text: data.reply });
+        chatHistory = chatHistory.slice(-8);
+
+        const undoBtn = body.querySelector('[data-undo]');
+        if (undoBtn) {
+            undoBtn.addEventListener('click', async () => {
+                undoBtn.disabled = true;
+                undoBtn.textContent = 'Undoing…';
+                try {
+                    const r = await fetch(`${API_BASE}/remove/${undoBtn.dataset.undo}`, { method: 'PUT' });
+                    undoBtn.textContent = r.ok ? 'Undone' : 'Undo failed';
+                    if (r.ok) {
+                        body.querySelector('.receipt').classList.add('faded');
+                        chatHistory.push({ role: 'iris', text: '(the user undid that)' });
+                        refreshCurrent();
+                    }
+                } catch {
+                    undoBtn.textContent = 'Undo failed';
+                }
+            });
+        }
+
+        const showBtn = body.querySelector('[data-show]');
+        if (showBtn) {
+            showBtn.addEventListener('click', () => {
+                calSelected = new Date(showBtn.dataset.show + 'T00:00:00');
+                closeChat();
+                setView('calendar');
+            });
+        }
+
+        if (['create', 'cancel', 'complete', 'reschedule'].includes(data.action)) {
+            refreshCurrent();
+        }
+    } catch (err) {
+        console.error('Chat failed:', err);
+        pending.classList.add('error');
+        body.innerHTML = `<div class="msg-text">${escapeHtml(err.message || "Couldn't reach Iris.")} Is the backend running?</div>`;
+    } finally {
+        chatBusy = false;
+        composer.classList.remove('busy');
+        sendBtn.disabled = false;
+        chatLog.scrollTop = chatLog.scrollHeight;
+        chatInput.focus();
+    }
 }
 
 // ========== NOTIFICATIONS ==========
@@ -654,10 +1099,12 @@ setInterval(async () => {
                 checkNotifications(data.events);
 
                 // If the user happens to have upcoming tab open, refresh it secretly
-                if (currentTab === 'upcoming' && !searchClear.classList.contains('hidden') === false) {
+                // (only when no search is active, so polling doesn't wipe search results)
+                if (currentView === 'list' && currentTab === 'upcoming' && searchClear.classList.contains('hidden')) {
                     const trashedIds = new Set(trashedEvents.map(e => e._id));
                     const filteredEvents = deduplicateEventsList(data.events.filter(e => !trashedIds.has(e._id)));
                     renderEvents(filteredEvents);
+                    updateHero(filteredEvents);
                 }
             }
         }
@@ -775,6 +1222,8 @@ function bigramSimilarity(a, b) {
 }
 
 function areEventsDuplicate(a, b) {
+    // Blocks created from chat are deliberate and never merge
+    if (a.source === 'chat' || b.source === 'chat') return false;
     if (!areEventTypesCompatible(a.eventType, b.eventType)) return false;
 
     const dateA = new Date(a.date);
@@ -880,5 +1329,5 @@ function deduplicateEventsList(events) {
 }
 
 // ========== INIT ==========
-fetchEvents();
+setView(currentView);
 fetchDailySummary();

@@ -5,7 +5,7 @@ const mb = menubar({
     index: `file://${path.join(__dirname, 'index.html')}`,
     browserWindow: {
         width: 420,
-        height: 580,
+        height: 640,
         resizable: false,
         webPreferences: {
             nodeIntegration: true,

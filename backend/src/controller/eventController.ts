@@ -1,8 +1,9 @@
 import { Event, IEvent } from "../model/eventsSchema";
-import { updateEvent, deleteEvent, getAllUpcomingEvents, eventsByDate, pastEvents, allEvents, searchEvents } from "../service/eventService";
+import { updateEvent, deleteEvent, getAllUpcomingEvents, eventsByDate, pastEvents, allEvents, searchEvents, eventsInRange } from "../service/eventService";
 import { Request, Response } from 'express';
 import { processWebhookEmails, triggerGoogleScript } from "../service/pipelineService";
 import { dailyMailSummary } from "../service/aiService";
+import { handleChatMessage } from "../service/chatService";
 import { DailySummary } from "../model/dailySummary";
 import { logger } from "../utils/logger";
 import config from "../config";
@@ -160,4 +161,41 @@ async function getDailySummary(req: Request, res: Response) {
     }
 }
 
-export { changeEvent, removeEvent, getUpcomingEvents, getEventsByDate, getPastEvents, getAllEvents, loadNewEvents, loadNewEventsWebhook, search, getDailySummary };
+async function chat(req: Request, res: Response) {
+    try {
+        const { message, now, timeZone, history } = req.body || {};
+        if (typeof message !== "string" || message.trim().length === 0) {
+            return res.status(400).json({ message: "Message is required" });
+        }
+        if (message.length > 500) {
+            return res.status(400).json({ message: "Message is too long" });
+        }
+        const result = await handleChatMessage({
+            message: message.trim(),
+            now,
+            timeZone,
+            history: Array.isArray(history) ? history : []
+        });
+        return res.status(200).json(result);
+    } catch (error) {
+        logger.error("Error handling chat message", error);
+        return res.status(500).json({ message: "Iris couldn't process that right now" });
+    }
+}
+
+async function getEventsInRange(req: Request, res: Response) {
+    try {
+        const { from, to } = req.query as { from?: string; to?: string };
+        const isDay = (v?: string) => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v);
+        if (!isDay(from) || !isDay(to)) {
+            return res.status(400).json({ message: "from and to must be YYYY-MM-DD" });
+        }
+        const events = await eventsInRange(from!, to!);
+        return res.status(200).json({ message: "Events fetched successfully", events });
+    } catch (error) {
+        logger.error("Error fetching events in range", error);
+        return res.status(500).json({ message: "Error fetching events" });
+    }
+}
+
+export { getEventsInRange, chat, changeEvent, removeEvent, getUpcomingEvents, getEventsByDate, getPastEvents, getAllEvents, loadNewEvents, loadNewEventsWebhook, search, getDailySummary };

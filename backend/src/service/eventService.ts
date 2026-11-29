@@ -110,6 +110,11 @@ function bigramSimilarity(a: string, b: string): number {
  * Multi-factor check to determine if two events are duplicates / same underlying event.
  */
 function areEventsDuplicate(a: any, b: any): boolean {
+    // Blocks the user created by chat are deliberate (e.g. "Office" every day) and never merge
+    if (a.source === 'chat' || b.source === 'chat') {
+        return false;
+    }
+
     // 1. Type compatibility
     if (!areEventTypesCompatible(a.eventType, b.eventType)) {
         return false;
@@ -422,6 +427,14 @@ async function pastEvents(days: number) {
     }
 }
 
+async function eventsInRange(from: string, to: string) {
+    const events = await Event.find({
+        isActive: true,
+        date: { $gte: new Date(from), $lte: new Date(to) }
+    }).sort({ date: 1, time: 1 });
+    return deduplicateEventsList(events);
+}
+
 async function allEvents() {
     try {
         const upcoming = await getAllUpcomingEvents() || [];
@@ -520,6 +533,7 @@ export {
     eventsByDate,
     pastEvents,
     allEvents,
+    eventsInRange,
     searchEvents,
     markMissedEvents,
     cleanupDuplicateEvents,

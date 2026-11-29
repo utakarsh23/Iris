@@ -174,4 +174,4 @@ async function dailyMailSummary(events: any[]): Promise<string> {
     }
 }
 
-export { summarizeEmails, dailyMailSummary };
+export { summarizeEmails, dailyMailSummary, model, retryWithBackoff };

@@ -6,113 +6,158 @@
     <title>Iris</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-    <div class="app">
-        <!-- Ambient background glows -->
-        <div class="ambient-glow glow-1"></div>
-        <div class="ambient-glow glow-2"></div>
-
+    <div class="app" id="app">
         <!-- Header -->
-        <div class="header">
-            <div class="header-left">
-                <div class="brand-logo">
-                    <span class="logo-pulse"></span>
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-                        <circle cx="12" cy="12" r="9" stroke="url(#irisGrad)" stroke-width="2.2"/>
-                        <circle cx="12" cy="12" r="3.5" fill="url(#irisGrad)"/>
-                        <defs>
-                            <linearGradient id="irisGrad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-                                <stop stop-color="#60A5FA"/>
-                                <stop offset="0.5" stop-color="#818CF8"/>
-                                <stop offset="1" stop-color="#C084FC"/>
-                            </linearGradient>
-                        </defs>
-                    </svg>
-                </div>
-                <div class="brand-title-wrap">
+        <header class="header">
+            <div class="brand">
+                <div class="iris-mark" aria-hidden="true"><span></span></div>
+                <div class="brand-text">
                     <h1>Iris</h1>
+                    <span class="brand-date" id="brandDate"></span>
                 </div>
             </div>
             <div class="header-actions">
-                <button class="primary-btn" id="fetchMailsBtn" title="Sync & Extract Mails">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
-                        <path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
+                <div class="view-switch" role="group" aria-label="View">
+                    <button class="view-btn active" data-view="list" title="List view" aria-label="List view">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+                    </button>
+                    <button class="view-btn" data-view="calendar" title="Calendar view" aria-label="Calendar view">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/></svg>
+                    </button>
+                </div>
+                <button class="icon-btn" id="searchToggle" title="Search" aria-label="Search">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg>
+                </button>
+                <button class="sync-btn" id="fetchMailsBtn" title="Pull new events from Gmail">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
                     <span>Sync</span>
                 </button>
-                <button class="refresh-btn" id="refreshBtn" title="Refresh list">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/>
-                    </svg>
-                </button>
             </div>
-        </div>
+        </header>
 
-        <!-- Search Bar -->
-        <div class="search-container">
-            <div class="search-bar">
-                <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none">
-                    <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/>
-                    <path d="M16.5 16.5L21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-                </svg>
-                <input type="text" id="searchInput" placeholder="Search events, courses, keywords..." autocomplete="off" spellcheck="false">
-                <button class="search-clear hidden" id="searchClear">✕</button>
+        <!-- ===== LIST MODE ===== -->
+        <div class="mode mode-list" id="modeList">
+            <!-- Search (collapsible) -->
+            <div class="search-wrap collapsed" id="searchWrap">
+                <div class="search-bar">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg>
+                    <input type="text" id="searchInput" placeholder="Search title, sender, type…" autocomplete="off" spellcheck="false">
+                    <button class="search-clear hidden" id="searchClear" aria-label="Clear search">
+                        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                    </button>
+                </div>
             </div>
-        </div>
 
-        <!-- Tab Bar -->
-        <div class="tab-bar-wrapper">
-            <div class="tab-bar">
+            <!-- Next up -->
+            <section class="hero hidden" id="hero">
+                <div class="hero-top">
+                    <span class="hero-kicker"><span class="live-dot"></span>Next up</span>
+                    <span class="hero-when" id="heroWhen"></span>
+                </div>
+                <div class="hero-count">
+                    <span class="hero-countdown" id="heroCountdown"></span>
+                    <span class="hero-count-sub" id="heroCountSub">until start</span>
+                </div>
+                <div class="hero-title" id="heroTitle"></div>
+                <div class="hero-meta" id="heroMeta"></div>
+                <div class="hero-progress"><span id="heroProgress"></span></div>
+                <div class="hero-brief hidden" id="aiSummary">
+                    <p id="aiSummaryText"></p>
+                </div>
+            </section>
+
+            <!-- Tabs -->
+            <nav class="tabs" id="tabBar">
                 <button class="tab active" data-tab="upcoming">Upcoming</button>
                 <button class="tab" data-tab="past">Past</button>
                 <button class="tab" data-tab="all">All</button>
-                <button class="tab tab-trash" data-tab="trash" id="trashTab" title="Trash">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <polyline points="3 6 5 6 21 6"></polyline>
-                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                    </svg>
-                    <span class="trash-count hidden" id="trashCount">0</span>
+                <button class="tab" data-tab="trash" id="trashTab">Trash <span class="trash-count hidden" id="trashCount">0</span></button>
+            </nav>
+
+            <main class="content">
+                <div class="loading" id="loading">
+                    <div class="skeleton"></div>
+                    <div class="skeleton"></div>
+                    <div class="skeleton short"></div>
+                </div>
+                <div class="empty-state hidden" id="emptyState"></div>
+                <div class="events-list hidden" id="eventsList"></div>
+            </main>
+        </div>
+
+        <!-- ===== CALENDAR MODE ===== -->
+        <div class="mode mode-calendar hidden" id="modeCalendar">
+            <div class="cal-head">
+                <span class="cal-month" id="calMonth"></span>
+                <div class="cal-nav">
+                    <button class="pill-btn" id="calToday">Today</button>
+                    <button class="icon-btn small" id="calPrev" aria-label="Previous week">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg>
+                    </button>
+                    <button class="icon-btn small" id="calNext" aria-label="Next week">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M9 18l6-6-6-6"/></svg>
+                    </button>
+                </div>
+            </div>
+            <div class="week-strip" id="weekStrip"></div>
+            <div class="day-head">
+                <span class="day-title" id="dayTitle"></span>
+                <span class="day-sum" id="daySum"></span>
+            </div>
+            <div class="allday-row hidden" id="allDayRow"></div>
+            <div class="day-grid-wrap" id="dayGridWrap">
+                <div class="day-grid" id="dayGrid"></div>
+            </div>
+        </div>
+
+        <!-- ===== CHAT SHEET ===== -->
+        <section class="chat-sheet" id="chatSheet" aria-hidden="true">
+            <div class="chat-head">
+                <div class="chat-head-left">
+                    <button class="icon-btn small" id="chatClose" title="Back (Esc)" aria-label="Close chat">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg>
+                    </button>
+                    <div>
+                        <div class="chat-title">Ask Iris</div>
+                        <div class="chat-sub">Changes go straight to your calendar</div>
+                    </div>
+                </div>
+                <kbd class="kbd">Esc</kbd>
+            </div>
+            <div class="chat-log" id="chatLog">
+                <div class="chat-intro" id="chatIntro">
+                    <p>Tell me what to schedule, move or clear.</p>
+                </div>
+            </div>
+            <div class="suggestions" id="suggestions">
+                <button class="suggestion">Block tomorrow 4 PM for 6 hours for office</button>
+                <button class="suggestion">What's on Friday?</button>
+                <button class="suggestion">Clear tomorrow evening</button>
+            </div>
+        </section>
+
+        <!-- Composer dock -->
+        <footer class="dock">
+            <form class="composer" id="composer" autocomplete="off">
+                <svg class="composer-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                <input id="chatInput" type="text" placeholder="Ask Iris to schedule, move or clear…" spellcheck="false" maxlength="500" aria-label="Ask Iris">
+                <kbd class="kbd" id="kbdHint">⌘K</kbd>
+                <button type="submit" class="send-btn" id="sendBtn" aria-label="Send">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+                </button>
+            </form>
+            <div class="status-line">
+                <span class="status-dot-live"></span>
+                <span id="footerStatus">Last updated: —</span>
+                <button class="link-btn" id="refreshBtn" title="Refresh" aria-label="Refresh">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21.5 2v6h-6M2 11.5a10 10 0 0 1 18.8-4.3"/></svg>
                 </button>
             </div>
-        </div>
-
-        <!-- AI Daily Summary -->
-        <div class="ai-summary hidden" id="aiSummary">
-            <div class="ai-summary-card">
-                <div class="ai-chip">
-                    <span class="ai-sparkle">✨</span>
-                    <span>AI BRIEF</span>
-                </div>
-                <p class="ai-text" id="aiSummaryText"></p>
-            </div>
-        </div>
-
-        <!-- Loading State -->
-        <div class="loading" id="loading">
-            <div class="spinner"></div>
-            <p>Loading events...</p>
-        </div>
-
-        <!-- Empty State -->
-        <div class="empty-state hidden" id="emptyState">
-            <div class="empty-icon-wrap">
-                <span class="empty-icon">🎉</span>
-            </div>
-            <p>No events found</p>
-            <span class="empty-sub">You're all clear!</span>
-        </div>
-
-        <!-- Events List -->
-        <div class="events-list hidden" id="eventsList"></div>
-
-        <!-- Footer -->
-        <div class="footer">
-            <div class="footer-dot"></div>
-            <span class="footer-status" id="footerStatus">Last updated: —</span>
-        </div>
+        </footer>
     </div>
 
     <script src="renderer.js"></script>
