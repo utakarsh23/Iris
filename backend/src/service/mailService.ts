@@ -1,8 +1,9 @@
-import * as imaps from 'imap-simple';
-import { simpleParser } from 'mailparser';
+import type * as Imaps from 'imap-simple';
 import config from '../config';
 
-const imapConfig: imaps.ImapSimpleOptions = {
+// imap-simple and mailparser are loaded on first use (see fetchRecentEmails), not at
+// startup: email fetching is rare, so keeping them out of memory the rest of the time saves RAM.
+const imapConfig: Imaps.ImapSimpleOptions = {
     imap: {
         user: config.imap.user,
         password: config.imap.password,
@@ -15,6 +16,8 @@ const imapConfig: imaps.ImapSimpleOptions = {
 
 export async function fetchRecentEmails(limit: number = 25): Promise<any[]> {
     try {
+        const imaps = await import('imap-simple');
+        const { simpleParser } = await import('mailparser');
         const connection = await imaps.connect(imapConfig);
         await connection.openBox('INBOX');
 

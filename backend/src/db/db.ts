@@ -7,7 +7,9 @@ async function connectDB(uri: string) {
         if (!uri) {
             throw new Error("MongoDB URI is not provided");
         }
-        await mongoose.connect(uri);
+        // Small pool: Iris is a low-traffic single-user API, and every pooled
+        // connection holds sockets + buffers in memory (default max is 100).
+        await mongoose.connect(uri, { maxPoolSize: 5, minPoolSize: 0 });
         logger.info("MongoDB connected securely");
     } catch (error) {
         logger.error("Error connecting to MongoDB", error);
