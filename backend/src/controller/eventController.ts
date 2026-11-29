@@ -219,12 +219,13 @@ async function speak(req: Request, res: Response) {
         if (!text) {
             return res.status(400).json({ message: "Text is required" });
         }
-        if (text.length > 600) {
+        if (text.length > 400) {
             return res.status(400).json({ message: "Text is too long" });
         }
-        const audio = await synthesizeSpeech(text);
-        res.setHeader("Content-Type", "audio/mpeg");
+        const { audio, contentType, provider } = await synthesizeSpeech(text);
+        res.setHeader("Content-Type", contentType);
         res.setHeader("Content-Length", audio.length);
+        res.setHeader("X-Voice-Provider", provider);
         return res.status(200).send(audio);
     } catch (error: any) {
         logger.error("Error synthesizing speech", error);

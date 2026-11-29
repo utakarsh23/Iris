@@ -1034,8 +1034,9 @@ const speakToggle = $('speakToggle');
 // Hands-free conversation: the mic stays open while voice mode is on, but nothing is recorded
 // or sent while you're silent. Speech opens a segment, a pause closes it and sends it, Iris
 // answers (mic ignored meanwhile, so it never hears itself), then it waits for you again.
-const MAX_SEGMENT_MS = 20000;  // longest single thing you can say
-const SILENCE_MS = 1300;       // pause this long after speaking → send
+const MAX_SEGMENT_MS = 15000;  // longest single thing you can say
+const SILENCE_MS = 900;        // pause this long after speaking → send
+const MIN_SPEECH_RATIO = 0.25; // at least a quarter of a recording must be real speech, or it's dropped
 const CALIBRATE_MS = 400;      // learn the room's background level when the mic opens
 const ECHO_GUARD_MS = 350;     // ignore the mic briefly after Iris stops talking
 const MIN_SPEECH_MS = 350;     // shorter bursts (coughs, clicks) are dropped, never sent
@@ -1105,8 +1106,8 @@ function setPhase(phase, caption) {
         idle: ['Tap the ring to talk', 'Press Esc to see the chat'],
         waiting: ['I’m listening', 'Talk whenever you’re ready · Esc to see the chat'],
         listening: ['Hearing you…', 'Pause when you’re done'],
-        transcribing: ['Got it', ''],
-        thinking: ['Working on it…', ''],
+        transcribing: ['', ''],
+        thinking: ['', ''],
         speaking: ['Iris', 'Tap the ring to interrupt']
     }[phase];
     voiceLabel.textContent = copy[0];
@@ -1239,7 +1240,7 @@ function handleMic(raw, dt, now) {
         return;
     }
     voice.calibrating = false;
-    const speakAt = Math.max(0.025, voice.noise * 2.6);
+    const speakAt = Math.max(0.03, voice.noise * 3.2);
     const quietAt = Math.max(0.018, voice.noise * 1.7);
     const loud = raw > speakAt;
     // slowly follow the background (fan, AC, traffic) while nobody is talking
@@ -1254,11 +1255,13 @@ function handleMic(raw, dt, now) {
         return;
     }
 
-    // listening (recording a segment)
+    // listening (recording a segment). Anything below talking volume counts as a pause, so a
+    // steady hum (fan, AC) can't hold the recording open.
+    voice.segMs += dt * 1000;
     if (loud) {
         voice.heardMs += dt * 1000;
         voice.quietSince = 0;
-    } else if (raw < quietAt) {
+    } else {
         if (!voice.quietSince) voice.quietSince = now;
         else if (now - voice.quietSince > SILENCE_MS) endSegment();
     }
@@ -1269,6 +1272,7 @@ function startSegment(dt) {
     voice.chunks = [];
     voice.discard = false;
     voice.heardMs = dt * 1000;
+    voice.segMs = dt * 1000;
     voice.quietSince = 0;
     voice.recorder = new MediaRecorder(voice.stream, { mimeType });
     voice.recorder.ondataavailable = (e) => { if (e.data.size) voice.chunks.push(e.data); };
@@ -1285,7 +1289,8 @@ function startSegment(dt) {
 function endSegment() {
     clearTimeout(voice.maxTimer);
     if (!voice.recorder || voice.recorder.state !== 'recording') return;
-    const real = voice.heardMs >= MIN_SPEECH_MS;
+    // Only real speech is sent (and billed): long enough AND mostly talking, not noise
+    const real = voice.heardMs >= MIN_SPEECH_MS && voice.heardMs / Math.max(1, voice.segMs) >= MIN_SPEECH_RATIO;
     voice.discard = !real;
     voice.recorder.stop();
     if (real) setPhase('transcribing');
@@ -1379,12 +1384,13 @@ async function speakReply(text, msgEl) {
         const res = await fetch(`${API_BASE}/speak`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: text.slice(0, 600) })
+            body: JSON.stringify({ text: text.slice(0, 400) })
         });
         if (!res.ok) {
             const data = await res.json().catch(() => ({}));
-            if (data.fallback || res.status === 402 || /\b402\b/.test(data.message || '')) return speakWithMac(text, msgEl);
-            throw new Error(data.message || `Speech failed (${res.status})`);
+            // Any backend speech failure (no credits, quota, outage): the Mac's own voice, free
+            console.warn('Speak fell back to Mac voice:', data.message || res.status);
+            return speakWithMac(text, msgEl);
         }
         const url = URL.createObjectURL(await res.blob());
         const audio = new Audio(url);
@@ -1410,10 +1416,9 @@ async function speakReply(text, msgEl) {
         await audio.play();
     } catch (err) {
         // Speech is a nice-to-have: keep the text reply
-        console.error('Speak failed:', err);
-        if (msgEl) msgEl.title = `Couldn't read aloud: ${err.message}`;
+        console.error('Speak failed, using Mac voice:', err);
         stopSpeaking();
-        resumeWaiting();
+        speakWithMac(text, msgEl);
     }
 }
 

@@ -752,6 +752,7 @@ button { font-family: inherit; }
 .voice-canvas { width: 300px; height: 300px; pointer-events: none; }
 
 .voice-text { text-align: center; min-height: 74px; padding: 0 8px; }
+.voice-label:empty { display: none; }
 .voice-label { font-size: 14px; font-weight: 600; color: var(--voice-color); transition: color 0.3s ease; }
 .voice-caption {
     margin-top: 8px;

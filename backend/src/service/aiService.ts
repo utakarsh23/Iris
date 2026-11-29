@@ -5,26 +5,56 @@ import { IEvent } from "../model/eventsSchema";
 import { IDailySummary, DailySummary } from "../model/dailySummary";
 import { logger } from "../utils/logger";
 
-const geminiModel = config.geminiModel;
 const genAI = new GoogleGenerativeAI(config.geminiApiKey);
-const model = genAI.getGenerativeModel({ model: geminiModel });
 
-const MAX_RETRIES = 3;
-const INITIAL_DELAY_MS = 2000;
+/** Thinking settings differ by generation: 2.5 takes a budget, 3.x takes a level, aliases take neither */
+function thinkingFor(model: string, fast: boolean): any {
+    if (!fast) return undefined;
+    if (/-latest$/.test(model)) return undefined;
+    if (/^gemini-2\.5/.test(model)) return { thinkingBudget: 0 };
+    return { thinkingLevel: "minimal" };
+}
 
-async function retryWithBackoff<T>(fn: () => Promise<T>, retries = MAX_RETRIES): Promise<T> {
-    for (let attempt = 0; attempt <= retries; attempt++) {
+interface GenerateOptions {
+    json?: boolean;
+    temperature?: number;
+    fast?: boolean;       // minimal thinking: for chat replies
+    timeoutMs?: number;   // per model attempt
+}
+
+/**
+ * Run a prompt through config.geminiModels in order. Any failure (429 quota, 503 overload,
+ * timeout, bad request) moves straight on to the next model, so one exhausted model never
+ * blocks Iris. Throws only if every model fails.
+ */
+async function generateWithFallback(prompt: string | any[], opts: GenerateOptions = {}): Promise<string> {
+    // `prompt` may be plain text or an array of parts (e.g. audio + instruction)
+    const parts = typeof prompt === "string" ? [{ text: prompt }] : prompt;
+    const { json = false, temperature, fast = false, timeoutMs = 30000 } = opts;
+    let lastError: any;
+    for (const name of config.geminiModels) {
+        const generationConfig: any = {};
+        if (json) generationConfig.responseMimeType = "application/json";
+        if (temperature !== undefined) generationConfig.temperature = temperature;
+        const thinking = thinkingFor(name, fast);
+        if (thinking) generationConfig.thinkingConfig = thinking;
+
+        const started = Date.now();
         try {
-            return await fn();
+            const m = genAI.getGenerativeModel({ model: name });
+            const result: any = await Promise.race([
+                m.generateContent({ contents: [{ role: "user", parts }], generationConfig }),
+                new Promise((_, reject) => setTimeout(() => reject(new Error(`timeout after ${timeoutMs}ms`)), timeoutMs))
+            ]);
+            const text = result.response.text();
+            logger.info(`Gemini: ${name} answered in ${Date.now() - started}ms`);
+            return text;
         } catch (error: any) {
-            const isRetryable = error?.message?.includes("503") || error?.message?.includes("429");
-            if (!isRetryable || attempt === retries) throw error;
-            const delay = INITIAL_DELAY_MS * Math.pow(2, attempt);
-            logger.warn(`Gemini API error (attempt ${attempt + 1}/${retries + 1}), retrying in ${delay}ms...`);
-            await new Promise(res => setTimeout(res, delay));
+            lastError = error;
+            logger.warn(`Gemini: ${name} failed after ${Date.now() - started}ms (${String(error?.message).slice(0, 140)})`);
         }
     }
-    throw new Error("Retry exhausted"); // unreachable but satisfies TS
+    throw lastError || new Error("No Gemini models configured");
 }
 
 
@@ -95,9 +125,7 @@ async function summarizeEmails(emails: any[]): Promise<any[]> {
 
     try {
         logger.info(`Sending ${emails.length} emails to Gemini AI for extraction`);
-        const result = await retryWithBackoff(() => model.generateContent(prompt));
-        const response = await result.response;
-        const aiGenerateText = response.text() || "[]";
+        const aiGenerateText = (await generateWithFallback(prompt, { json: true, timeoutMs: 45000 })) || "[]";
 
         const parsedEvents = JSON.parse(aiGenerateText.trim().replace(/^```json|```$/g, ''));
 
@@ -155,9 +183,7 @@ async function dailyMailSummary(events: any[]): Promise<string> {
         const prompt = `You are Iris, a personal schedule assistant. Summarise the user's day in ONE short casual sentence (20-30 words). Be friendly. Mention the most important task by name.\n\nToday's tasks:\n${context}`;
 
         logger.info("Generating daily AI briefing");
-        const result = await retryWithBackoff(() => model.generateContent(prompt));
-        const response = await result.response;
-        const summary = response.text()?.trim() || "Have a great day!";
+        const summary = (await generateWithFallback(prompt, { fast: true, timeoutMs: 15000 }))?.trim() || "Have a great day!";
 
         // Save to DB
         await DailySummary.findOneAndUpdate(
@@ -174,4 +200,4 @@ async function dailyMailSummary(events: any[]): Promise<string> {
     }
 }
 
-export { summarizeEmails, dailyMailSummary, model, retryWithBackoff };
+export { summarizeEmails, dailyMailSummary, generateWithFallback };

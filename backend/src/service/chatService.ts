@@ -1,6 +1,6 @@
 import { Event, IEvent } from "../model/eventsSchema";
 import { generateEventHash } from "./hashingService";
-import { model, retryWithBackoff } from "./aiService";
+import { generateWithFallback } from "./aiService";
 import { logger } from "../utils/logger";
 
 // ─── Types ─────────────────────────────────────────────────────────────
@@ -26,6 +26,7 @@ export interface ChatResult {
 }
 
 const CHAT_SENDER = "Iris Chat <you@iris.local>";
+
 const EVENT_TYPES = ['ASSIGNMENT', 'EVENT', 'INTERVIEW', 'EXAM', 'MEETING', 'WEBINAR', 'WORKSHOP', 'SUBMISSION', 'FORM', 'HACKATHON', 'BLOCK', 'OTHER'];
 const PRIORITIES = ['ultra-high', 'high', 'medium', 'low'];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -157,11 +158,8 @@ Return ONLY JSON in this shape (omit keys that do not apply):
 User: ${req.message}
 `;
 
-    const result = await retryWithBackoff(() => model.generateContent({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0.5 }
-    }));
-    const raw = result.response.text() || "{}";
+    // Chat is interactive: minimal thinking, short per-model timeout, then fall through the chain
+    const raw = (await generateWithFallback(prompt, { json: true, temperature: 0.5, fast: true, timeoutMs: 8000 })) || "{}";
     let parsed: any;
     try {
         parsed = JSON.parse(raw.trim().replace(/^```json|```$/g, ""));
