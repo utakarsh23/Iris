@@ -69,7 +69,8 @@ export const getCalendarFeed = async (req: Request, res: Response) => {
             return;
         }
 
-        const events = await Event.find({ isActive: true, eventStatus: { $in: ['pending', 'rescheduled'] } });
+        // Keep finished and missed items too, so past days stay intact in the phone's calendar
+        const events = await Event.find({ isActive: true, eventStatus: { $in: ['pending', 'rescheduled', 'completed', 'missed'] } });
 
         let icsContent = "BEGIN:VCALENDAR\r\n";
         icsContent += "VERSION:2.0\r\n";
@@ -94,7 +95,8 @@ export const getCalendarFeed = async (req: Request, res: Response) => {
             appendLine(`DTSTAMP:${nowStamp}`);
             appendLine(`DTSTART;TZID=Asia/Kolkata:${start}`);
             appendLine(`DTEND;TZID=Asia/Kolkata:${end}`);
-            appendLine(`SUMMARY:${escapeIcsText(event.title)}`);
+            const done = event.eventStatus === 'completed';
+            appendLine(`SUMMARY:${escapeIcsText(done ? `✓ ${event.title}` : event.title)}`);
             appendLine(`DESCRIPTION:${escapeIcsText(`Priority: ${event.priority}\nSender: ${event.senderEmail}\n\n${event.description}`)}`);
             if (event.emailUrl) {
                 appendLine(`URL:${event.emailUrl}`);
@@ -103,6 +105,9 @@ export const getCalendarFeed = async (req: Request, res: Response) => {
             if (event.travelBefore && event.travelBefore > 0) {
                 appendLine(`X-APPLE-TRAVEL-DURATION;VALUE=DURATION:PT${Math.round(event.travelBefore)}M`);
             }
+            // Alerts only for things still to do
+            const active = event.eventStatus === 'pending' || event.eventStatus === 'rescheduled';
+            if (active) {
             // 60 minute warning alert
             appendLine("BEGIN:VALARM");
             appendLine("ACTION:DISPLAY");
@@ -115,6 +120,7 @@ export const getCalendarFeed = async (req: Request, res: Response) => {
             appendLine(`DESCRIPTION:${escapeIcsText(event.title)}`);
             appendLine("TRIGGER:-PT5M");
             appendLine("END:VALARM");
+            }
 
             appendLine("END:VEVENT");
 
